@@ -2289,7 +2289,6 @@ function App() {
                     <th onClick={() => handleSort('set_name')} style={{ cursor: 'pointer' }}>Name{renderSortArrow('set_name')}</th>
                     <th onClick={() => handleSort('quantity')} style={{ cursor: 'pointer' }}>Qty{renderSortArrow('quantity')}</th>
                     <th onClick={() => handleSort('condition')} style={{ cursor: 'pointer' }}>Cond.{renderSortArrow('condition')}</th>
-                    <th onClick={() => handleSort('retail_price')} style={{ cursor: 'pointer' }}>MSRP{renderSortArrow('retail_price')}</th>
                     <th onClick={() => handleSort('purchase_price')} style={{ cursor: 'pointer' }}>Cost{renderSortArrow('purchase_price')}</th>
                     <th onClick={() => handleSort('market_price')} style={{ cursor: 'pointer' }}>Market Value{renderSortArrow('market_price')}</th>
                     <th onClick={() => handleSort('part_out_value')} style={{ cursor: 'pointer' }}>Part-Out{renderSortArrow('part_out_value')}</th>
@@ -2324,7 +2323,7 @@ function App() {
                         <td>{item.set_name}</td>
                         <td>{item.quantity}</td>
                         <td>{item.condition || 'N/A'}{condBadge}</td>
-                        <td>{item.retail_price > 0 ? `$${item.retail_price.toFixed(2)}` : '-'}</td>
+                       
                         <td>${(item.purchase_price || 0).toFixed(2)}</td>
                         <td>${activeMarketPrice.toFixed(2)}</td>
                         <td>{item.part_out_value > 0 ? `$${item.part_out_value.toFixed(2)}` : '-'}</td>
