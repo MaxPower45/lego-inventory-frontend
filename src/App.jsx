@@ -120,6 +120,7 @@ const exportToCSV = (data, filename = 'lego_inventory.csv') => {
         return {
           ...row,
           year_released: row.year_released > 0 ? row.year_released : '',
+          retail_price: row.retail_price > 0 ? row.retail_price : '',
           has_box: hasBox || (row.condition === 'New' ? 'Yes' : ''),
           item_notes: cleanNotes
         };
@@ -266,6 +267,7 @@ const mapCsvRowsForTarget = (rawRows, targetType) => {
         quantity: Math.max(1, parseInt(pickCol(r, ['quantity', 'qty', 'owned'], '1'), 10) || 1),
         condition,
         has_box: rawHasBox,
+        retail_price: parseMoney(pickCol(r, ['retail_price', 'msrp', 'rrp', 'retail'], '0')),
         purchase_price: parseMoney(pickCol(r, ['purchase_price', 'cost', 'my cost', 'price', 'paid'], '0')),
         part_out_value: parseMoney(pickCol(r, ['part_out_value', 'part_out', 'pov'], '0')),
         purchase_dt: pickCol(r, ['purchase_dt', 'purchase_date', 'date', 'purchased'], ''),
@@ -330,7 +332,7 @@ const mapCsvRowsForTarget = (rawRows, targetType) => {
 const SAMPLE_CSV_TEMPLATES = {
   SETS: {
     filename: 'sample_sets_import.csv',
-    content: 'set_number,set_name,theme,year_released,quantity,condition,has_box,purchase_price,part_out_value,purchase_dt,new_shelf,store,polybag,item_notes\n75192,Millennium Falcon,Star Wars,2017,1,New,Yes,649.99,1120.00,2025-11-15,Shelf A1,LEGO Store,No,UCS Box\n75301,Luke Skywalker X-Wing,Star Wars,2021,1,Used,No,28.00,64.50,2026-01-10,Shelf B2,Local Seller,No,Complete with instructions'
+    content: 'set_number,set_name,theme,year_released,quantity,condition,has_box,retail_price,purchase_price,part_out_value,purchase_dt,new_shelf,store,polybag,item_notes\n75192,Millennium Falcon,Star Wars,2017,1,New,Yes,849.99,649.99,1120.00,2025-11-15,Shelf A1,LEGO Store,No,UCS Box\n75301,Luke Skywalker X-Wing,Star Wars,2021,1,Used,No,49.99,28.00,64.50,2026-01-10,Shelf B2,Local Seller,No,Complete with instructions'
   },
   MINIFIGS: {
     filename: 'sample_minifigs_import.csv',
@@ -397,7 +399,7 @@ function App() {
   const [isLookingUpSet, setIsLookingUpSet] = useState(false);
   const [formData, setFormData] = useState({
     set_number: '', set_name: '', theme: '', year_released: '', quantity: 1, condition: 'New', has_box: '',
-    purchase_price: 0.0, part_out_value: 0.0, purchase_dt: '', new_shelf: '', item_notes: '', store: '', polybag: 'No'
+    retail_price: 0.0, purchase_price: 0.0, part_out_value: 0.0, purchase_dt: '', new_shelf: '', item_notes: '', store: '', polybag: 'No'
   });
 
   const [isFigModalOpen, setIsFigModalOpen] = useState(false);
@@ -585,7 +587,7 @@ function App() {
       setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc');
     } else {
       setSortField(field);
-      setSortOrder(field === 'date_added' || field === 'sale_date' || field === 'year_released' || field === 'part_out_value' ? 'desc' : 'asc');
+      setSortOrder(field === 'date_added' || field === 'sale_date' || field === 'year_released' || field === 'part_out_value' || field === 'retail_price' ? 'desc' : 'asc');
     }
   };
 
@@ -596,6 +598,7 @@ function App() {
         s.set_number &&
         (!(Number(s.year_released) > 0) ||
           !String(s.theme || '').trim() ||
+          !(Number(s.retail_price) > 0) ||
           !(Number(s.part_out_value) > 0))
     );
     if (!targetSets.length) return 0;
@@ -619,7 +622,7 @@ function App() {
       const sampleSetNum = String(sampleRow.set_number).trim();
       const sampleCond = sampleRow.condition || 'New';
       const needsPov = matchingRows.some(r => !(Number(r.part_out_value) > 0));
-      setSyncStatus(`📅 Updating year, theme & part-out values (${i + 1}/${uniqueKeys.length})...`);
+      setSyncStatus(`📅 Updating year, theme, MSRP & part-out values (${i + 1}/${uniqueKeys.length})...`);
 
       try {
         const res = await fetch(
@@ -629,21 +632,25 @@ function App() {
         const info = await res.json();
         const fetchedYear = parseReleaseYear(info.year_released);
         const fetchedTheme = info.theme ? decodeHtml(info.theme).trim() : '';
+        const fetchedRetail = parseFloat(info.retail_price);
+        const validRetail = Number.isFinite(fetchedRetail) && fetchedRetail > 0 ? fetchedRetail : 0;
         const fetchedPov = parseFloat(info.part_out_value);
         const validPov = Number.isFinite(fetchedPov) && fetchedPov > 0 ? fetchedPov : 0;
 
-        if (!fetchedYear && !fetchedTheme && !validPov) continue;
+        if (!fetchedYear && !fetchedTheme && !validRetail && !validPov) continue;
 
         for (const row of matchingRows) {
           const nextYear = Number(row.year_released) > 0 ? Number(row.year_released) : fetchedYear;
           const nextTheme = String(row.theme || '').trim() || fetchedTheme;
+          const nextRetail = Number(row.retail_price) > 0 ? Number(row.retail_price) : validRetail;
           const nextPov = Number(row.part_out_value) > 0 ? Number(row.part_out_value) : validPov;
 
           const yearChanged = nextYear !== (Number(row.year_released) > 0 ? Number(row.year_released) : null);
           const themeChanged = nextTheme !== String(row.theme || '').trim();
+          const retailChanged = nextRetail !== (Number(row.retail_price) > 0 ? Number(row.retail_price) : 0);
           const povChanged = nextPov !== (Number(row.part_out_value) > 0 ? Number(row.part_out_value) : 0);
 
-          if (!yearChanged && !themeChanged && !povChanged) {
+          if (!yearChanged && !themeChanged && !retailChanged && !povChanged) {
             continue;
           }
 
@@ -654,6 +661,7 @@ function App() {
             year_released: nextYear || null,
             quantity: row.quantity || 1,
             condition: row.condition || 'New',
+            retail_price: nextRetail || 0.0,
             purchase_price: row.purchase_price || 0.0,
             part_out_value: nextPov || 0.0,
             purchase_dt: row.purchase_dt || null,
@@ -684,7 +692,7 @@ function App() {
       return;
     }
     await flushOfflineQueue(false);
-    setSyncStatus('Syncing prices with BrickLink API...');
+    setSyncStatus('Syncing prices with BrickLink & Brickset API...');
     let baseMsg = 'Sync completed & saved offline.';
     try {
       const res = await fetch(`${API_BASE}/sync-bricklink`, { method: 'POST' });
@@ -711,8 +719,8 @@ function App() {
     await Promise.all([fetchSets(), fetchMinifigs(), fetchWishlist(), fetchSales()]);
     setSyncStatus(
       backfilledCount > 0
-        ? `✅ ${baseMsg} Updated year, theme & part-out value on ${backfilledCount} set(s).`
-        : `✅ ${baseMsg} 6-mo New/Used averages, years, themes & part-out values are up to date.`
+        ? `✅ ${baseMsg} Updated year, theme, MSRP & part-out value on ${backfilledCount} set(s).`
+        : `✅ ${baseMsg} 6-mo New/Used averages, years, themes, MSRP & part-out values are up to date.`
     );
   };
 
@@ -803,6 +811,7 @@ function App() {
             set_name: row.set_name || existing.set_name,
             theme: row.theme || existing.theme,
             year_released: row.year_released || existing.year_released,
+            retail_price: row.retail_price || existing.retail_price || 0,
             part_out_value: row.part_out_value || existing.part_out_value || 0,
             new_shelf: row.new_shelf || existing.new_shelf,
             store: row.store || existing.store,
@@ -822,6 +831,7 @@ function App() {
                 year_released: merged.year_released || null,
                 quantity: merged.quantity,
                 condition: merged.condition || 'New',
+                retail_price: merged.retail_price || 0.0,
                 purchase_price: merged.purchase_price || 0.0,
                 part_out_value: merged.part_out_value || 0.0,
                 purchase_dt: merged.purchase_dt || null,
@@ -1028,17 +1038,19 @@ function App() {
       );
       if (res.ok) {
         const data = await res.json();
+        const fetchedRetail = parseFloat(data.retail_price);
         const fetchedPov = parseFloat(data.part_out_value);
         setFormData(prev => ({
           ...prev,
           set_name: data.name ? decodeHtml(data.name) : prev.set_name,
           theme: data.theme ? decodeHtml(data.theme) : prev.theme,
           year_released: data.year_released ? String(data.year_released) : prev.year_released,
+          retail_price: Number.isFinite(fetchedRetail) && fetchedRetail > 0 ? fetchedRetail : prev.retail_price,
           part_out_value: Number.isFinite(fetchedPov) && fetchedPov > 0 ? fetchedPov : prev.part_out_value
         }));
       }
     } catch (err) {
-      console.error("BrickLink set lookup error:", err);
+      console.error("Set lookup error:", err);
     } finally {
       setIsLookingUpSet(false);
     }
@@ -1112,6 +1124,7 @@ function App() {
       year_released: updatedItem.year_released > 0 ? updatedItem.year_released : null,
       quantity: updatedItem.quantity || 1,
       condition: nextCondition,
+      retail_price: updatedItem.retail_price || 0.0,
       purchase_price: updatedItem.purchase_price || 0.0,
       part_out_value: updatedItem.part_out_value || 0.0,
       purchase_dt: updatedItem.purchase_dt || null,
@@ -1236,6 +1249,7 @@ function App() {
         quantity: setItem.quantity || 1,
         condition: setItem.condition || 'New',
         has_box: hasBox,
+        retail_price: setItem.retail_price || 0.0,
         purchase_price: setItem.purchase_price || 0.0,
         part_out_value: setItem.part_out_value || 0.0,
         purchase_dt: setItem.purchase_dt || '',
@@ -1254,6 +1268,7 @@ function App() {
         quantity: 1,
         condition: 'New',
         has_box: '',
+        retail_price: 0.0,
         purchase_price: 0.0,
         part_out_value: 0.0,
         purchase_dt: '',
@@ -1272,6 +1287,7 @@ function App() {
     return {
       ...formData,
       year_released: Number.isFinite(parsedYear) && parsedYear > 0 ? parsedYear : null,
+      retail_price: parseFloat(formData.retail_price) || 0.0,
       part_out_value: parseFloat(formData.part_out_value) || 0.0,
       item_notes: packedNotes
     };
@@ -1737,6 +1753,7 @@ function App() {
             year_released: item.year_released > 0 ? item.year_released : null,
             quantity: newQty,
             condition: item.condition || 'New',
+            retail_price: item.retail_price || 0.0,
             purchase_price: item.purchase_price || 0.0,
             part_out_value: item.part_out_value || 0.0,
             purchase_dt: item.purchase_dt || null,
@@ -2123,7 +2140,7 @@ function App() {
         onChange={(e) => {
           const val = e.target.value;
           setSortField(val);
-          setSortOrder(val === 'date_added' || val === 'sale_date' || val === 'year_released' || val === 'part_out_value' ? 'desc' : 'asc');
+          setSortOrder(val === 'date_added' || val === 'sale_date' || val === 'year_released' || val === 'part_out_value' || val === 'retail_price' ? 'desc' : 'asc');
         }}
       >
         {options.map(opt => (
@@ -2251,6 +2268,7 @@ function App() {
               { value: 'set_number', label: 'Set #' },
               { value: 'set_name', label: 'Name' },
               { value: 'theme', label: 'Theme' },
+              { value: 'retail_price', label: 'MSRP' },
               { value: 'market_price', label: 'Market Value' },
               { value: 'part_out_value', label: 'Part-Out Value' },
               { value: 'purchase_price', label: 'Cost' },
@@ -2271,6 +2289,7 @@ function App() {
                     <th onClick={() => handleSort('set_name')} style={{ cursor: 'pointer' }}>Name{renderSortArrow('set_name')}</th>
                     <th onClick={() => handleSort('quantity')} style={{ cursor: 'pointer' }}>Qty{renderSortArrow('quantity')}</th>
                     <th onClick={() => handleSort('condition')} style={{ cursor: 'pointer' }}>Cond.{renderSortArrow('condition')}</th>
+                    <th onClick={() => handleSort('retail_price')} style={{ cursor: 'pointer' }}>MSRP{renderSortArrow('retail_price')}</th>
                     <th onClick={() => handleSort('purchase_price')} style={{ cursor: 'pointer' }}>Cost{renderSortArrow('purchase_price')}</th>
                     <th onClick={() => handleSort('market_price')} style={{ cursor: 'pointer' }}>Market Value{renderSortArrow('market_price')}</th>
                     <th onClick={() => handleSort('part_out_value')} style={{ cursor: 'pointer' }}>Part-Out{renderSortArrow('part_out_value')}</th>
@@ -2305,6 +2324,7 @@ function App() {
                         <td>{item.set_name}</td>
                         <td>{item.quantity}</td>
                         <td>{item.condition || 'N/A'}{condBadge}</td>
+                        <td>{item.retail_price > 0 ? `$${item.retail_price.toFixed(2)}` : '-'}</td>
                         <td>${(item.purchase_price || 0).toFixed(2)}</td>
                         <td>${activeMarketPrice.toFixed(2)}</td>
                         <td>{item.part_out_value > 0 ? `$${item.part_out_value.toFixed(2)}` : '-'}</td>
@@ -2730,7 +2750,7 @@ function App() {
                   {importFileName ? `📄 ${importFileName}` : 'Tap here to choose a .CSV file'}
                 </p>
                 <small style={{ opacity: 0.8 }}>
-                  Accepts set_number / fig_number / item_number, name, theme, year_released, quantity, condition, has_box, purchase_price, part_out_value, shelf, store, notes
+                  Accepts set_number / fig_number / item_number, name, theme, year_released, quantity, condition, has_box, retail_price, purchase_price, part_out_value, shelf, store, notes
                 </small>
               </div>
             </div>
@@ -2778,7 +2798,8 @@ function App() {
                     {r.set_name || r.fig_name || r.item_name}
                     {r.year_released ? ` (${r.year_released})` : ''}
                     {r.quantity ? ` (Qty: ${r.quantity}, ${r.condition || 'New'}${r.has_box ? `, Box: ${r.has_box}` : ''})` : ''}
-                    {r.purchase_price ? ` · $${r.purchase_price.toFixed(2)}` : ''}
+                    {r.retail_price ? ` · MSRP: $${r.retail_price.toFixed(2)}` : ''}
+                    {r.purchase_price ? ` · Cost: $${r.purchase_price.toFixed(2)}` : ''}
                     {r.part_out_value ? ` · POV: $${r.part_out_value.toFixed(2)}` : ''}
                     {r.sale_price ? ` · Sold: $${r.sale_price.toFixed(2)}` : ''}
                   </div>
@@ -2991,6 +3012,7 @@ function App() {
         const blUrl = getBrickLinkCatalogUrl(itemNum, !isSet);
         const qty = item.quantity || 1;
         const unitCost = item.purchase_price || 0;
+        const retailMsrp = isSet ? (item.retail_price || 0) : 0;
         const currentCondition = item.condition || 'New';
         const isUsed = currentCondition.toLowerCase() === 'used';
         const unitMarket = isUsed ? (item.market_price_used || 0) : (item.market_price_new || 0);
@@ -3345,12 +3367,39 @@ function App() {
                   backgroundColor: 'rgba(255,255,255,0.05)',
                   fontSize: '0.82rem',
                   color: '#cbd5e1',
-                  marginBottom: isSet ? '10px' : '14px'
+                  marginBottom: '10px'
                 }}
               >
                 <span>BL 6-Mo Avg New: <strong style={{ color: '#fff' }}>${(item.market_price_new || 0).toFixed(2)}</strong></span>
                 <span>6-Mo Avg Used: <strong style={{ color: '#fff' }}>${(item.market_price_used || 0).toFixed(2)}</strong></span>
               </div>
+
+              {/* --- RETAIL MSRP ROW FOR SETS --- */}
+              {isSet && (
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: '8px 12px',
+                    borderRadius: '8px',
+                    backgroundColor: 'rgba(59,130,246,0.12)',
+                    border: '1px solid rgba(59,130,246,0.3)',
+                    fontSize: '0.82rem',
+                    color: '#cbd5e1',
+                    marginBottom: '10px'
+                  }}
+                >
+                  <span>🏷️ Brickset Retail MSRP: <strong style={{ color: '#fff' }}>{retailMsrp > 0 ? `$${retailMsrp.toFixed(2)}` : 'Not set'}</strong></span>
+                  {retailMsrp > 0 && unitCost > 0 && (
+                    <span style={{ color: unitCost <= retailMsrp ? '#4ade80' : '#f87171', fontWeight: 600 }}>
+                      {unitCost <= retailMsrp
+                        ? `Saved $${(retailMsrp - unitCost).toFixed(2)} (${(((retailMsrp - unitCost) / retailMsrp) * 100).toFixed(0)}% off)`
+                        : `+$${(unitCost - retailMsrp).toFixed(2)} over MSRP`}
+                    </span>
+                  )}
+                </div>
+              )}
 
               {/* --- PART-OUT VALUE ROW FOR SETS --- */}
               {isSet && (
@@ -3416,6 +3465,7 @@ function App() {
                                     year_released: updatedItem.year_released > 0 ? updatedItem.year_released : null,
                                     quantity: updatedItem.quantity || 1,
                                     condition: updatedItem.condition || 'New',
+                                    retail_price: updatedItem.retail_price || 0.0,
                                     purchase_price: updatedItem.purchase_price || 0.0,
                                     part_out_value: fetchedPov,
                                     purchase_dt: updatedItem.purchase_dt || null,
@@ -3637,43 +3687,47 @@ function App() {
               </div>
               <div className="form-row">
                 <div className="form-group">
+                  <label>Retail MSRP ($)</label>
+                  <input type="number" step="0.01" value={formData.retail_price} onChange={(e) => setFormData({...formData, retail_price: parseFloat(e.target.value) || 0})} />
+                </div>
+                <div className="form-group">
                   <label>Purchase Price ($)</label>
                   <input type="number" step="0.01" value={formData.purchase_price} onChange={(e) => setFormData({...formData, purchase_price: parseFloat(e.target.value) || 0})} />
                 </div>
-                <div className="form-group">
-                  <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                    <span>Part-Out Value ($)</span>
-                    {formData.set_number && (
-                      <span style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                        <button
-                          type="button"
-                          onClick={() => handleLookupSet(true)}
-                          disabled={isLookingUpSet || !isOnline}
-                          style={{
-                            background: 'none',
-                            border: 'none',
-                            padding: 0,
-                            fontSize: '0.75rem',
-                            color: '#4ade80',
-                            cursor: 'pointer',
-                            fontWeight: 600
-                          }}
-                        >
-                          {isLookingUpSet ? '...' : '⚡ Auto-Fetch'}
-                        </button>
-                        <a
-                          href={getBrickLinkPartOutUrl(formData.set_number, formData.condition)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          style={{ fontSize: '0.75rem', color: '#60a5fa', textDecoration: 'none' }}
-                        >
-                          📊 BL POV
-                        </a>
-                      </span>
-                    )}
-                  </label>
-                  <input type="number" step="0.01" value={formData.part_out_value} onChange={(e) => setFormData({...formData, part_out_value: parseFloat(e.target.value) || 0})} />
-                </div>
+              </div>
+              <div className="form-group">
+                <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                  <span>Part-Out Value ($)</span>
+                  {formData.set_number && (
+                    <span style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        onClick={() => handleLookupSet(true)}
+                        disabled={isLookingUpSet || !isOnline}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          padding: 0,
+                          fontSize: '0.75rem',
+                          color: '#4ade80',
+                          cursor: 'pointer',
+                          fontWeight: 600
+                        }}
+                      >
+                        {isLookingUpSet ? '...' : '⚡ Auto-Fetch'}
+                      </button>
+                      <a
+                        href={getBrickLinkPartOutUrl(formData.set_number, formData.condition)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ fontSize: '0.75rem', color: '#60a5fa', textDecoration: 'none' }}
+                      >
+                        📊 BL POV
+                      </a>
+                    </span>
+                  )}
+                </label>
+                <input type="number" step="0.01" value={formData.part_out_value} onChange={(e) => setFormData({...formData, part_out_value: parseFloat(e.target.value) || 0})} />
               </div>
               <div className="form-row">
                 <div className="form-group">
