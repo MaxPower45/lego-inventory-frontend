@@ -41,6 +41,13 @@ const writeQueue = (queue) => {
   }
 };
 
+const decodeHtml = (str) => {
+  if (!str) return '';
+  const txt = document.createElement('textarea');
+  txt.innerHTML = String(str);
+  return txt.value;
+};
+
 const formatImageUrl = (url, itemNumber, isMinifig = false) => {
   if (itemNumber && itemNumber !== 'N/A' && itemNumber !== 'Unknown') {
     if (isMinifig) {
@@ -267,6 +274,7 @@ const mapCsvRowsForTarget = (rawRows, targetType) => {
         condition,
         has_box: rawHasBox,
         purchase_price: parseMoney(pickCol(r, ['purchase_price', 'cost', 'my cost', 'price', 'paid'], '0')),
+        retail_price: parseMoney(pickCol(r, ['retail_price', 'msrp', 'retail', 'rrp'], '0')),
         part_out_value: parseMoney(pickCol(r, ['part_out_value', 'part_out', 'pov'], '0')),
         purchase_dt: pickCol(r, ['purchase_dt', 'purchase_date', 'date', 'purchased'], ''),
         new_shelf: pickCol(r, ['new_shelf', 'shelf', 'shelf_location', 'location', 'bin'], ''),
@@ -330,7 +338,7 @@ const mapCsvRowsForTarget = (rawRows, targetType) => {
 const SAMPLE_CSV_TEMPLATES = {
   SETS: {
     filename: 'sample_sets_import.csv',
-    content: 'set_number,set_name,theme,year_released,quantity,condition,has_box,purchase_price,part_out_value,purchase_dt,new_shelf,store,polybag,item_notes\n75192,Millennium Falcon,Star Wars,2017,1,New,Yes,649.99,1120.00,2025-11-15,Shelf A1,LEGO Store,No,UCS Box\n75301,Luke Skywalker X-Wing,Star Wars,2021,1,Used,No,28.00,64.50,2026-01-10,Shelf B2,Local Seller,No,Complete with instructions'
+    content: 'set_number,set_name,theme,year_released,quantity,condition,has_box,purchase_price,retail_price,part_out_value,purchase_dt,new_shelf,store,polybag,item_notes\n75192,Millennium Falcon,Star Wars,2017,1,New,Yes,649.99,849.99,1120.00,2025-11-15,Shelf A1,LEGO Store,No,UCS Box\n75301,Luke Skywalker X-Wing,Star Wars,2021,1,Used,No,28.00,49.99,64.50,2026-01-10,Shelf B2,Local Seller,No,Complete with instructions'
   },
   MINIFIGS: {
     filename: 'sample_minifigs_import.csv',
@@ -397,7 +405,7 @@ function App() {
   const [isLookingUpSet, setIsLookingUpSet] = useState(false);
   const [formData, setFormData] = useState({
     set_number: '', set_name: '', theme: '', year_released: '', quantity: 1, condition: 'New', has_box: '',
-    purchase_price: 0.0, part_out_value: 0.0, purchase_dt: '', new_shelf: '', item_notes: '', store: '', polybag: 'No'
+    purchase_price: 0.0, retail_price: 0.0, part_out_value: 0.0, purchase_dt: '', new_shelf: '', item_notes: '', store: '', polybag: 'No'
   });
 
   const [isFigModalOpen, setIsFigModalOpen] = useState(false);
@@ -585,7 +593,7 @@ function App() {
       setSortOrder(sortOrder === 'asc' ? 'desc' : 'asc');
     } else {
       setSortField(field);
-      setSortOrder(field === 'date_added' || field === 'sale_date' || field === 'year_released' || field === 'part_out_value' ? 'desc' : 'asc');
+      setSortOrder(field === 'date_added' || field === 'sale_date' || field === 'year_released' || field === 'part_out_value' || field === 'retail_price' ? 'desc' : 'asc');
     }
   };
 
@@ -596,15 +604,14 @@ function App() {
         s.set_number &&
         (!(Number(s.year_released) > 0) ||
           !String(s.theme || '').trim() ||
-          !(Number(s.part_out_value) > 0))
+          !(Number(s.retail_price) > 0))
     );
     if (!targetSets.length) return 0;
 
-    // Group rows by normalized set_number + condition so each unique set/condition is looked up only once
+    // Group rows by normalized set_number so each unique set is looked up only once
     const groups = new Map();
     targetSets.forEach(s => {
-      const cond = (s.condition || 'New').trim().toLowerCase();
-      const key = `${String(s.set_number).trim().toLowerCase()}__${cond}`;
+      const key = String(s.set_number).trim().toLowerCase();
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(s);
     });
@@ -618,32 +625,31 @@ function App() {
       const sampleRow = matchingRows[0];
       const sampleSetNum = String(sampleRow.set_number).trim();
       const sampleCond = sampleRow.condition || 'New';
-      const needsPov = matchingRows.some(r => !(Number(r.part_out_value) > 0));
-      setSyncStatus(`📅 Updating year, theme & part-out values (${i + 1}/${uniqueKeys.length})...`);
+      setSyncStatus(`📅 Updating year, theme & MSRP (${i + 1}/${uniqueKeys.length})...`);
 
       try {
         const res = await fetch(
-          `${API_BASE}/lookup/SET/${encodeURIComponent(sampleSetNum)}?part_out=${needsPov ? 'true' : 'false'}&condition=${encodeURIComponent(sampleCond)}`
+          `${API_BASE}/lookup/SET/${encodeURIComponent(sampleSetNum)}?part_out=false&condition=${encodeURIComponent(sampleCond)}`
         );
         if (!res.ok) continue;
         const info = await res.json();
         const fetchedYear = parseReleaseYear(info.year_released);
         const fetchedTheme = info.theme ? decodeHtml(info.theme).trim() : '';
-        const fetchedPov = parseFloat(info.part_out_value);
-        const validPov = Number.isFinite(fetchedPov) && fetchedPov > 0 ? fetchedPov : 0;
+        const fetchedRetail = parseFloat(info.retail_price);
+        const validRetail = Number.isFinite(fetchedRetail) && fetchedRetail > 0 ? fetchedRetail : 0;
 
-        if (!fetchedYear && !fetchedTheme && !validPov) continue;
+        if (!fetchedYear && !fetchedTheme && !validRetail) continue;
 
         for (const row of matchingRows) {
           const nextYear = Number(row.year_released) > 0 ? Number(row.year_released) : fetchedYear;
           const nextTheme = String(row.theme || '').trim() || fetchedTheme;
-          const nextPov = Number(row.part_out_value) > 0 ? Number(row.part_out_value) : validPov;
+          const nextRetail = Number(row.retail_price) > 0 ? Number(row.retail_price) : validRetail;
 
           const yearChanged = nextYear !== (Number(row.year_released) > 0 ? Number(row.year_released) : null);
           const themeChanged = nextTheme !== String(row.theme || '').trim();
-          const povChanged = nextPov !== (Number(row.part_out_value) > 0 ? Number(row.part_out_value) : 0);
+          const retailChanged = nextRetail !== (Number(row.retail_price) > 0 ? Number(row.retail_price) : 0);
 
-          if (!yearChanged && !themeChanged && !povChanged) {
+          if (!yearChanged && !themeChanged && !retailChanged) {
             continue;
           }
 
@@ -655,7 +661,8 @@ function App() {
             quantity: row.quantity || 1,
             condition: row.condition || 'New',
             purchase_price: row.purchase_price || 0.0,
-            part_out_value: nextPov || 0.0,
+            retail_price: nextRetail || 0.0,
+            part_out_value: row.part_out_value || 0.0,
             purchase_dt: row.purchase_dt || null,
             new_shelf: row.new_shelf || null,
             item_notes: row.item_notes || null,
@@ -711,8 +718,8 @@ function App() {
     await Promise.all([fetchSets(), fetchMinifigs(), fetchWishlist(), fetchSales()]);
     setSyncStatus(
       backfilledCount > 0
-        ? `✅ ${baseMsg} Updated year, theme & part-out value on ${backfilledCount} set(s).`
-        : `✅ ${baseMsg} 6-mo New/Used averages, years, themes & part-out values are up to date.`
+        ? `✅ ${baseMsg} Updated year, theme & MSRP on ${backfilledCount} set(s).`
+        : `✅ ${baseMsg}`
     );
   };
 
@@ -803,6 +810,7 @@ function App() {
             set_name: row.set_name || existing.set_name,
             theme: row.theme || existing.theme,
             year_released: row.year_released || existing.year_released,
+            retail_price: row.retail_price || existing.retail_price || 0,
             part_out_value: row.part_out_value || existing.part_out_value || 0,
             new_shelf: row.new_shelf || existing.new_shelf,
             store: row.store || existing.store,
@@ -822,34 +830,47 @@ function App() {
                 year_released: merged.year_released || null,
                 quantity: merged.quantity,
                 condition: merged.condition || 'New',
-                purchase_price: merged.purchase_price || 0.0,
-                part_out_value: merged.part_out_value || 0.0,
+                purchase_price: merged.purchase_price || 0,
+                retail_price: merged.retail_price || 0,
+                part_out_value: merged.part_out_value || 0,
                 purchase_dt: merged.purchase_dt || null,
                 new_shelf: merged.new_shelf || null,
                 item_notes: merged.item_notes || null,
                 store: merged.store || null,
                 polybag: merged.polybag || 'No'
-              },
-              label: `CSV Update Set ${merged.set_number}`
+              }
             });
           }
         } else {
-          const tempId = -(Date.now() + idx + 1);
-          const tempItem = {
+          const tempId = -(Date.now() + idx + Math.random());
+          const newItem = {
             ...row,
             id: tempId,
-            market_price_new: 0,
-            market_price_used: 0,
+            created_at: new Date().toISOString(),
             _pendingSync: !navigator.onLine
           };
-          nextSets = [tempItem, ...nextSets];
+          nextSets = [newItem, ...nextSets];
           addedCount++;
           apiOperations.push({
-            endpoint: '/add-set',
+            endpoint: '/sets',
             method: 'POST',
             tempId,
-            body: row,
-            label: `CSV Add Set ${row.set_number}`
+            body: {
+              set_number: row.set_number,
+              set_name: row.set_name,
+              theme: row.theme || null,
+              year_released: row.year_released || null,
+              quantity: row.quantity || 1,
+              condition: row.condition || 'New',
+              purchase_price: row.purchase_price || 0,
+              retail_price: row.retail_price || 0,
+              part_out_value: row.part_out_value || 0,
+              purchase_dt: row.purchase_dt || null,
+              new_shelf: row.new_shelf || null,
+              item_notes: row.item_notes || null,
+              store: row.store || null,
+              polybag: row.polybag || 'No'
+            }
           });
         }
       });
@@ -870,10 +891,9 @@ function App() {
 
         if (matchIndex !== -1 && importDuplicateMode === 'ADD_QTY') {
           const existing = nextFigs[matchIndex];
-          const newQty = (existing.quantity || 1) + (row.quantity || 1);
           const merged = {
             ...existing,
-            quantity: newQty,
+            quantity: (existing.quantity || 1) + (row.quantity || 1),
             fig_name: row.fig_name || existing.fig_name,
             theme: row.theme || existing.theme,
             shelf_location: row.shelf_location || existing.shelf_location,
@@ -892,31 +912,38 @@ function App() {
                 theme: merged.theme || null,
                 quantity: merged.quantity,
                 condition: merged.condition || 'New',
-                purchase_price: merged.purchase_price || 0.0,
+                purchase_price: merged.purchase_price || 0,
                 shelf_location: merged.shelf_location || null,
-                notes: merged.notes || null,
-                status: merged.status || 'In Collection'
-              },
-              label: `CSV Update Minifig ${merged.fig_number}`
+                status: merged.status || 'In Collection',
+                notes: merged.notes || null
+              }
             });
           }
         } else {
-          const tempId = -(Date.now() + idx + 1);
-          const tempItem = {
+          const tempId = -(Date.now() + idx + Math.random());
+          const newItem = {
             ...row,
             id: tempId,
-            market_price_new: 0,
-            market_price_used: 0,
+            created_at: new Date().toISOString(),
             _pendingSync: !navigator.onLine
           };
-          nextFigs = [tempItem, ...nextFigs];
+          nextFigs = [newItem, ...nextFigs];
           addedCount++;
           apiOperations.push({
-            endpoint: '/add-minifig',
+            endpoint: '/minifigs',
             method: 'POST',
             tempId,
-            body: row,
-            label: `CSV Add Minifig ${row.fig_number}`
+            body: {
+              fig_number: row.fig_number,
+              fig_name: row.fig_name,
+              theme: row.theme || null,
+              quantity: row.quantity || 1,
+              condition: row.condition || 'New',
+              purchase_price: row.purchase_price || 0,
+              shelf_location: row.shelf_location || null,
+              status: row.status || 'In Collection',
+              notes: row.notes || null
+            }
           });
         }
       });
@@ -925,29 +952,34 @@ function App() {
     } else if (importTargetType === 'WISHLIST') {
       let nextWish = [...wishlist];
       importParsedRows.forEach((row, idx) => {
-        const exists = nextWish.some(
+        const matchIndex = nextWish.findIndex(
           w => String(w.item_number).trim().toLowerCase() === String(row.item_number).trim().toLowerCase()
         );
-        if (exists && importDuplicateMode !== 'SEPARATE') {
+        if (matchIndex !== -1 && importDuplicateMode === 'SKIP') {
           skippedDupes++;
           return;
         }
-        const tempId = -(Date.now() + idx + 1);
-        const tempItem = {
+        const tempId = -(Date.now() + idx + Math.random());
+        const newItem = {
           ...row,
           id: tempId,
-          market_price_new: 0,
-          market_price_used: 0,
+          created_at: new Date().toISOString(),
           _pendingSync: !navigator.onLine
         };
-        nextWish = [tempItem, ...nextWish];
+        nextWish = [newItem, ...nextWish];
         addedCount++;
         apiOperations.push({
-          endpoint: '/add-wishlist',
+          endpoint: '/wishlist',
           method: 'POST',
           tempId,
-          body: row,
-          label: `CSV Add Wishlist ${row.item_number}`
+          body: {
+            item_number: row.item_number,
+            item_name: row.item_name,
+            item_type: row.item_type || 'SET',
+            target_price: row.target_price || 0,
+            priority: row.priority || 'Medium',
+            notes: row.notes || null
+          }
         });
       });
       setWishlist(nextWish);
@@ -955,29 +987,36 @@ function App() {
     } else if (importTargetType === 'SALES') {
       let nextSales = [...sales];
       importParsedRows.forEach((row, idx) => {
-        const net_profit = (row.sale_price || 0) - ((row.cost_price || 0) + (row.platform_fees || 0) + (row.shipping_cost || 0));
-        const tempId = -(Date.now() + idx + 1);
-        const tempItem = {
+        const tempId = -(Date.now() + idx + Math.random());
+        const newItem = {
           ...row,
           id: tempId,
-          net_profit,
+          created_at: new Date().toISOString(),
           _pendingSync: !navigator.onLine
         };
-        nextSales = [tempItem, ...nextSales];
+        nextSales = [newItem, ...nextSales];
         addedCount++;
         apiOperations.push({
-          endpoint: '/add-sale',
+          endpoint: '/sales',
           method: 'POST',
           tempId,
-          body: row,
-          label: `CSV Add Sale ${row.item_number}`
+          body: {
+            item_number: row.item_number,
+            item_name: row.item_name,
+            item_type: row.item_type || 'SET',
+            sale_date: row.sale_date,
+            sale_price: row.sale_price || 0,
+            cost_price: row.cost_price || 0,
+            platform_fees: row.platform_fees || 0,
+            shipping_cost: row.shipping_cost || 0,
+            platform: row.platform || 'eBay',
+            notes: row.notes || null
+          }
         });
       });
       setSales(nextSales);
       writeCache(CACHE_KEYS.sales, nextSales);
     }
-
-    setLastCachedTime(localStorage.getItem(CACHE_KEYS.lastUpdated) || '');
 
     if (!navigator.onLine) {
       apiOperations.forEach(op => enqueueOfflineAction(op));
@@ -994,1439 +1033,1013 @@ function App() {
           enqueueOfflineAction(op);
         }
       }
-      if (importTargetType === 'SETS') fetchSets();
-      else if (importTargetType === 'MINIFIGS') fetchMinifigs();
-      else if (importTargetType === 'WISHLIST') fetchWishlist();
-      else if (importTargetType === 'SALES') fetchSales();
+      if (importTargetType === 'SETS') await fetchSets();
+      if (importTargetType === 'MINIFIGS') await fetchMinifigs();
+      if (importTargetType === 'WISHLIST') await fetchWishlist();
+      if (importTargetType === 'SALES') await fetchSales();
     }
 
     setIsImportingCsv(false);
     setIsImportModalOpen(false);
     setActiveTab(importTargetType.toLowerCase());
-
-    const parts = [];
-    if (addedCount > 0) parts.push(`${addedCount} added`);
-    if (updatedCount > 0) parts.push(`${updatedCount} qty updated`);
-    if (skippedDupes > 0) parts.push(`${skippedDupes} skipped`);
-    setSyncStatus(`📤 CSV Import complete: ${parts.join(', ') || '0 changes'}${!navigator.onLine ? ' (queued offline)' : ''}.`);
+    setSyncStatus(
+      `📥 Imported ${addedCount} added, ${updatedCount} updated${skippedDupes ? `, ${skippedDupes} skipped` : ''}.`
+    );
   };
 
-  const decodeHtml = (str) => {
-    const txt = document.createElement("textarea");
-    txt.innerHTML = str;
-    return txt.value;
-  };
-
-  const handleLookupSet = async (forcePartOut = true) => {
-    const cleanNum = formData.set_number.trim();
-    if (!cleanNum || !navigator.onLine) return;
+  // --- SETS CRUD & LOOKUP ---
+  const handleLookupSet = async (setNumOverride, condOverride) => {
+    const targetNum = String(setNumOverride ?? formData.set_number).trim();
+    const targetCond = condOverride ?? formData.condition;
+    if (!targetNum) return;
     setIsLookingUpSet(true);
     try {
-      const condParam = encodeURIComponent(formData.condition || 'New');
       const res = await fetch(
-        `${API_BASE}/lookup/SET/${encodeURIComponent(cleanNum)}?part_out=${forcePartOut ? 'true' : 'false'}&condition=${condParam}`
+        `${API_BASE}/lookup/SET/${encodeURIComponent(targetNum)}?part_out=true&condition=${encodeURIComponent(targetCond)}`
       );
       if (res.ok) {
-        const data = await res.json();
-        const fetchedPov = parseFloat(data.part_out_value);
+        const info = await res.json();
         setFormData(prev => ({
           ...prev,
-          set_name: data.name ? decodeHtml(data.name) : prev.set_name,
-          theme: data.theme ? decodeHtml(data.theme) : prev.theme,
-          year_released: data.year_released ? String(data.year_released) : prev.year_released,
-          part_out_value: Number.isFinite(fetchedPov) && fetchedPov > 0 ? fetchedPov : prev.part_out_value
+          set_name: info.name ? decodeHtml(info.name) : prev.set_name,
+          theme: info.theme ? decodeHtml(info.theme) : prev.theme,
+          year_released: parseReleaseYear(info.year_released) || prev.year_released,
+          retail_price: parseFloat(info.retail_price) > 0 ? parseFloat(info.retail_price) : prev.retail_price,
+          part_out_value: parseFloat(info.part_out_value) > 0 ? parseFloat(info.part_out_value) : prev.part_out_value
         }));
       }
     } catch (err) {
-      console.error("BrickLink set lookup error:", err);
+      console.warn("Lookup failed:", err);
     } finally {
       setIsLookingUpSet(false);
     }
   };
 
-  const handleLookupFig = async () => {
-    const cleanNum = figFormData.fig_number.trim();
-    if (!cleanNum || !navigator.onLine) return;
+  const openAddSetModal = () => {
+    setEditingSet(null);
+    setFormData({
+      set_number: '', set_name: '', theme: '', year_released: '', quantity: 1, condition: 'New', has_box: 'Yes',
+      purchase_price: 0.0, retail_price: 0.0, part_out_value: 0.0,
+      purchase_dt: new Date().toISOString().split('T')[0], new_shelf: '', item_notes: '', store: '', polybag: 'No'
+    });
+    setIsModalOpen(true);
+  };
+
+  const openEditSetModal = (item) => {
+    const { hasBox, cleanNotes } = parseSetBoxInfo(item);
+    setEditingSet(item);
+    setFormData({
+      set_number: item.set_number || '',
+      set_name: item.set_name || '',
+      theme: item.theme || '',
+      year_released: item.year_released > 0 ? item.year_released : '',
+      quantity: item.quantity || 1,
+      condition: item.condition || 'New',
+      has_box: hasBox || (item.condition === 'New' ? 'Yes' : ''),
+      purchase_price: item.purchase_price || 0,
+      retail_price: item.retail_price || 0,
+      part_out_value: item.part_out_value || 0,
+      purchase_dt: item.purchase_dt || '',
+      new_shelf: item.new_shelf || '',
+      item_notes: cleanNotes,
+      store: item.store || '',
+      polybag: item.polybag || 'No'
+    });
+    setIsModalOpen(true);
+  };
+
+  const handleSaveSet = async (e) => {
+    e.preventDefault();
+    const packedNotes = buildNotesWithBox(formData.item_notes, formData.has_box);
+    const payload = {
+      set_number: formData.set_number.trim(),
+      set_name: formData.set_name.trim(),
+      theme: formData.theme.trim() || null,
+      year_released: parseReleaseYear(formData.year_released) || null,
+      quantity: parseInt(formData.quantity, 10) || 1,
+      condition: formData.condition,
+      purchase_price: parseFloat(formData.purchase_price) || 0,
+      retail_price: parseFloat(formData.retail_price) || 0,
+      part_out_value: parseFloat(formData.part_out_value) || 0,
+      purchase_dt: formData.purchase_dt || null,
+      new_shelf: formData.new_shelf.trim() || null,
+      item_notes: packedNotes || null,
+      store: formData.store.trim() || null,
+      polybag: formData.polybag || 'No'
+    };
+
+    if (editingSet) {
+      const updatedItem = { ...editingSet, ...payload, _pendingSync: !navigator.onLine };
+      const updatedList = sets.map(s => (s.id === editingSet.id ? updatedItem : s));
+      setSets(updatedList);
+      writeCache(CACHE_KEYS.sets, updatedList);
+      setIsModalOpen(false);
+
+      if (editingSet.id < 0) {
+        updateOfflineQueueByTempId(editingSet.id, payload, false);
+        return;
+      }
+
+      if (!navigator.onLine) {
+        enqueueOfflineAction({ endpoint: `/sets/${editingSet.id}`, method: 'PUT', body: payload });
+        return;
+      }
+
+      try {
+        const res = await fetch(`${API_BASE}/sets/${editingSet.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) await fetchSets();
+        else enqueueOfflineAction({ endpoint: `/sets/${editingSet.id}`, method: 'PUT', body: payload });
+      } catch {
+        enqueueOfflineAction({ endpoint: `/sets/${editingSet.id}`, method: 'PUT', body: payload });
+      }
+    } else {
+      const tempId = -(Date.now() + Math.random());
+      const optimisticItem = { ...payload, id: tempId, created_at: new Date().toISOString(), _pendingSync: !navigator.onLine };
+      const updatedList = [optimisticItem, ...sets];
+      setSets(updatedList);
+      writeCache(CACHE_KEYS.sets, updatedList);
+      setIsModalOpen(false);
+
+      if (!navigator.onLine) {
+        enqueueOfflineAction({ endpoint: '/sets', method: 'POST', tempId, body: payload });
+        return;
+      }
+
+      try {
+        const res = await fetch(`${API_BASE}/sets`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) await fetchSets();
+        else enqueueOfflineAction({ endpoint: '/sets', method: 'POST', tempId, body: payload });
+      } catch {
+        enqueueOfflineAction({ endpoint: '/sets', method: 'POST', tempId, body: payload });
+      }
+    }
+  };
+
+  const handleDeleteSet = async (item) => {
+    if (!window.confirm(`Delete ${item.set_name} (${item.set_number})?`)) return;
+    const updatedList = sets.filter(s => s.id !== item.id);
+    setSets(updatedList);
+    writeCache(CACHE_KEYS.sets, updatedList);
+    if (detailItem?.data?.id === item.id) setDetailItem(null);
+
+    if (item.id < 0) {
+      updateOfflineQueueByTempId(item.id, null, true);
+      return;
+    }
+    if (!navigator.onLine) {
+      enqueueOfflineAction({ endpoint: `/sets/${item.id}`, method: 'DELETE' });
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/sets/${item.id}`, { method: 'DELETE' });
+      if (!res.ok) enqueueOfflineAction({ endpoint: `/sets/${item.id}`, method: 'DELETE' });
+    } catch {
+      enqueueOfflineAction({ endpoint: `/sets/${item.id}`, method: 'DELETE' });
+    }
+  };
+
+  // --- MINIFIGS CRUD & LOOKUP ---
+  const handleLookupFig = async (figNumOverride) => {
+    const targetNum = String(figNumOverride ?? figFormData.fig_number).trim();
+    if (!targetNum) return;
     setIsLookingUpFig(true);
     try {
-      const res = await fetch(`${API_BASE}/lookup/MINIFIG/${encodeURIComponent(cleanNum)}`);
+      const res = await fetch(`${API_BASE}/lookup/MINIFIG/${encodeURIComponent(targetNum)}`);
       if (res.ok) {
-        const data = await res.json();
+        const info = await res.json();
         setFigFormData(prev => ({
           ...prev,
-          fig_name: data.name ? decodeHtml(data.name) : prev.fig_name,
-          theme: data.theme ? decodeHtml(data.theme) : prev.theme
+          fig_name: info.name ? decodeHtml(info.name) : prev.fig_name,
+          theme: info.theme ? decodeHtml(info.theme) : prev.theme
         }));
       }
     } catch (err) {
-      console.error("BrickLink minifig lookup error:", err);
+      console.warn("Minifig lookup failed:", err);
     } finally {
       setIsLookingUpFig(false);
     }
   };
 
+  const openAddFigModal = () => {
+    setEditingFig(null);
+    setFigFormData({
+      fig_number: '', fig_name: '', theme: '', quantity: 1, condition: 'New',
+      purchase_price: 0.0, shelf_location: '', notes: '', status: 'In Collection'
+    });
+    setIsFigModalOpen(true);
+  };
+
+  const openEditFigModal = (item) => {
+    setEditingFig(item);
+    setFigFormData({
+      fig_number: item.fig_number || '',
+      fig_name: item.fig_name || '',
+      theme: item.theme || '',
+      quantity: item.quantity || 1,
+      condition: item.condition || 'New',
+      purchase_price: item.purchase_price || 0,
+      shelf_location: item.shelf_location || '',
+      notes: item.notes || '',
+      status: item.status || 'In Collection'
+    });
+    setIsFigModalOpen(true);
+  };
+
+  const handleSaveFig = async (e) => {
+    e.preventDefault();
+    const payload = {
+      fig_number: figFormData.fig_number.trim(),
+      fig_name: figFormData.fig_name.trim(),
+      theme: figFormData.theme.trim() || null,
+      quantity: parseInt(figFormData.quantity, 10) || 1,
+      condition: figFormData.condition,
+      purchase_price: parseFloat(figFormData.purchase_price) || 0,
+      shelf_location: figFormData.shelf_location.trim() || null,
+      notes: figFormData.notes.trim() || null,
+      status: figFormData.status || 'In Collection'
+    };
+
+    if (editingFig) {
+      const updatedItem = { ...editingFig, ...payload, _pendingSync: !navigator.onLine };
+      const updatedList = minifigs.map(f => (f.id === editingFig.id ? updatedItem : f));
+      setMinifigs(updatedList);
+      writeCache(CACHE_KEYS.minifigs, updatedList);
+      setIsFigModalOpen(false);
+
+      if (editingFig.id < 0) {
+        updateOfflineQueueByTempId(editingFig.id, payload, false);
+        return;
+      }
+      if (!navigator.onLine) {
+        enqueueOfflineAction({ endpoint: `/minifigs/${editingFig.id}`, method: 'PUT', body: payload });
+        return;
+      }
+      try {
+        const res = await fetch(`${API_BASE}/minifigs/${editingFig.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) await fetchMinifigs();
+        else enqueueOfflineAction({ endpoint: `/minifigs/${editingFig.id}`, method: 'PUT', body: payload });
+      } catch {
+        enqueueOfflineAction({ endpoint: `/minifigs/${editingFig.id}`, method: 'PUT', body: payload });
+      }
+    } else {
+      const tempId = -(Date.now() + Math.random());
+      const optimisticItem = { ...payload, id: tempId, created_at: new Date().toISOString(), _pendingSync: !navigator.onLine };
+      const updatedList = [optimisticItem, ...minifigs];
+      setMinifigs(updatedList);
+      writeCache(CACHE_KEYS.minifigs, updatedList);
+      setIsFigModalOpen(false);
+
+      if (!navigator.onLine) {
+        enqueueOfflineAction({ endpoint: '/minifigs', method: 'POST', tempId, body: payload });
+        return;
+      }
+      try {
+        const res = await fetch(`${API_BASE}/minifigs`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) await fetchMinifigs();
+        else enqueueOfflineAction({ endpoint: '/minifigs', method: 'POST', tempId, body: payload });
+      } catch {
+        enqueueOfflineAction({ endpoint: '/minifigs', method: 'POST', tempId, body: payload });
+      }
+    }
+  };
+
+  const handleDeleteFig = async (item) => {
+    if (!window.confirm(`Delete ${item.fig_name} (${item.fig_number})?`)) return;
+    const updatedList = minifigs.filter(f => f.id !== item.id);
+    setMinifigs(updatedList);
+    writeCache(CACHE_KEYS.minifigs, updatedList);
+    if (detailItem?.data?.id === item.id) setDetailItem(null);
+
+    if (item.id < 0) {
+      updateOfflineQueueByTempId(item.id, null, true);
+      return;
+    }
+    if (!navigator.onLine) {
+      enqueueOfflineAction({ endpoint: `/minifigs/${item.id}`, method: 'DELETE' });
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/minifigs/${item.id}`, { method: 'DELETE' });
+      if (!res.ok) enqueueOfflineAction({ endpoint: `/minifigs/${item.id}`, method: 'DELETE' });
+    } catch {
+      enqueueOfflineAction({ endpoint: `/minifigs/${item.id}`, method: 'DELETE' });
+    }
+  };
+
+  // --- WISHLIST CRUD & LOOKUP ---
   const handleLookupWish = async () => {
-    const cleanNum = wishFormData.item_number.trim();
-    if (!cleanNum || !navigator.onLine) return;
+    const targetNum = String(wishFormData.item_number).trim();
+    if (!targetNum) return;
     setIsLookingUpWish(true);
     try {
-      const res = await fetch(`${API_BASE}/lookup/${wishFormData.item_type}/${encodeURIComponent(cleanNum)}?part_out=false`);
+      const res = await fetch(`${API_BASE}/lookup/${wishFormData.item_type}/${encodeURIComponent(targetNum)}`);
       if (res.ok) {
-        const data = await res.json();
-        if (data.name) {
-          setWishFormData(prev => ({ ...prev, item_name: decodeHtml(data.name) }));
-        }
+        const info = await res.json();
+        setWishFormData(prev => ({
+          ...prev,
+          item_name: info.name ? decodeHtml(info.name) : prev.item_name,
+          target_price: parseFloat(info.retail_price) > 0 ? parseFloat(info.retail_price) : prev.target_price
+        }));
       }
     } catch (err) {
-      console.error("BrickLink wishlist lookup error:", err);
+      console.warn("Wishlist lookup failed:", err);
     } finally {
       setIsLookingUpWish(false);
     }
   };
 
-  // --- QUICK CONDITION & BOX UPDATES DIRECTLY FROM SLIDE-UP DETAIL SHEET ---
-  const handleQuickUpdateSetFields = async (setItem, updates, statusLabel) => {
-    const { hasBox: currentBox, cleanNotes } = parseSetBoxInfo(setItem);
-    const nextCondition = updates.condition !== undefined ? updates.condition : (setItem.condition || 'New');
-    const nextHasBox = updates.has_box !== undefined ? updates.has_box : currentBox;
-    const nextNotes = buildNotesWithBox(cleanNotes, nextHasBox);
+  const openAddWishModal = () => {
+    setEditingWish(null);
+    setWishFormData({ item_number: '', item_name: '', item_type: 'SET', target_price: 0.0, priority: 'Medium', notes: '' });
+    setIsWishModalOpen(true);
+  };
 
-    const updatedItem = {
-      ...setItem,
-      condition: nextCondition,
-      has_box: nextHasBox,
-      item_notes: nextNotes,
-      _pendingSync: !navigator.onLine
-    };
+  const openEditWishModal = (item) => {
+    setEditingWish(item);
+    setWishFormData({
+      item_number: item.item_number || '',
+      item_name: item.item_name || '',
+      item_type: item.item_type || 'SET',
+      target_price: item.target_price || 0,
+      priority: item.priority || 'Medium',
+      notes: item.notes || ''
+    });
+    setIsWishModalOpen(true);
+  };
 
-    const updatedSets = sets.map(s => s.id === setItem.id ? updatedItem : s);
-    setSets(updatedSets);
-    writeCache(CACHE_KEYS.sets, updatedSets);
-    setLastCachedTime(localStorage.getItem(CACHE_KEYS.lastUpdated) || '');
-    setDetailItem({ type: 'SET', data: updatedItem });
-
+  const handleSaveWish = async (e) => {
+    e.preventDefault();
     const payload = {
-      set_number: updatedItem.set_number,
-      set_name: updatedItem.set_name,
-      theme: updatedItem.theme || null,
-      year_released: updatedItem.year_released > 0 ? updatedItem.year_released : null,
-      quantity: updatedItem.quantity || 1,
-      condition: nextCondition,
-      purchase_price: updatedItem.purchase_price || 0.0,
-      part_out_value: updatedItem.part_out_value || 0.0,
-      purchase_dt: updatedItem.purchase_dt || null,
-      new_shelf: updatedItem.new_shelf || null,
-      item_notes: nextNotes || null,
-      store: updatedItem.store || null,
-      polybag: updatedItem.polybag || 'No'
+      item_number: wishFormData.item_number.trim(),
+      item_name: wishFormData.item_name.trim(),
+      item_type: wishFormData.item_type,
+      target_price: parseFloat(wishFormData.target_price) || 0,
+      priority: wishFormData.priority || 'Medium',
+      notes: wishFormData.notes.trim() || null
     };
 
-    if (setItem.id < 0) {
-      updateOfflineQueueByTempId(setItem.id, payload, false);
-      return;
-    }
+    if (editingWish) {
+      const updatedItem = { ...editingWish, ...payload, _pendingSync: !navigator.onLine };
+      const updatedList = wishlist.map(w => (w.id === editingWish.id ? updatedItem : w));
+      setWishlist(updatedList);
+      writeCache(CACHE_KEYS.wishlist, updatedList);
+      setIsWishModalOpen(false);
 
-    if (!navigator.onLine) {
-      enqueueOfflineAction({
-        endpoint: `/sets/${setItem.id}`,
-        method: 'PUT',
-        body: payload,
-        label: `${statusLabel} for Set ${setItem.set_number}`
-      });
-      setSyncStatus(`📴 Saved ${statusLabel} offline (will sync when online).`);
-      return;
-    }
-
-    try {
-      const res = await fetch(`${API_BASE}/sets/${setItem.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (res.ok) {
-        fetchSets();
-      } else {
-        throw new Error("Server error");
+      if (editingWish.id < 0) {
+        updateOfflineQueueByTempId(editingWish.id, payload, false);
+        return;
       }
-    } catch (err) {
-      enqueueOfflineAction({
-        endpoint: `/sets/${setItem.id}`,
-        method: 'PUT',
-        body: payload,
-        label: `${statusLabel} for Set ${setItem.set_number}`
-      });
-      setSyncStatus(`📴 Server unreachable — queued ${statusLabel} offline.`);
+      if (!navigator.onLine) {
+        enqueueOfflineAction({ endpoint: `/wishlist/${editingWish.id}`, method: 'PUT', body: payload });
+        return;
+      }
+      try {
+        const res = await fetch(`${API_BASE}/wishlist/${editingWish.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) await fetchWishlist();
+        else enqueueOfflineAction({ endpoint: `/wishlist/${editingWish.id}`, method: 'PUT', body: payload });
+      } catch {
+        enqueueOfflineAction({ endpoint: `/wishlist/${editingWish.id}`, method: 'PUT', body: payload });
+      }
+    } else {
+      const tempId = -(Date.now() + Math.random());
+      const optimisticItem = { ...payload, id: tempId, created_at: new Date().toISOString(), _pendingSync: !navigator.onLine };
+      const updatedList = [optimisticItem, ...wishlist];
+      setWishlist(updatedList);
+      writeCache(CACHE_KEYS.wishlist, updatedList);
+      setIsWishModalOpen(false);
+
+      if (!navigator.onLine) {
+        enqueueOfflineAction({ endpoint: '/wishlist', method: 'POST', tempId, body: payload });
+        return;
+      }
+      try {
+        const res = await fetch(`${API_BASE}/wishlist`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) await fetchWishlist();
+        else enqueueOfflineAction({ endpoint: '/wishlist', method: 'POST', tempId, body: payload });
+      } catch {
+        enqueueOfflineAction({ endpoint: '/wishlist', method: 'POST', tempId, body: payload });
+      }
     }
   };
 
-  const handleQuickUpdateFigCondition = async (figItem, nextCondition) => {
-    if ((figItem.condition || 'New') === nextCondition) return;
-    const updatedItem = {
-      ...figItem,
-      condition: nextCondition,
-      _pendingSync: !navigator.onLine
-    };
+  const handleDeleteWish = async (item) => {
+    if (!window.confirm(`Remove ${item.item_name} from wishlist?`)) return;
+    const updatedList = wishlist.filter(w => w.id !== item.id);
+    setWishlist(updatedList);
+    writeCache(CACHE_KEYS.wishlist, updatedList);
 
-    const updatedFigs = minifigs.map(f => f.id === figItem.id ? updatedItem : f);
-    setMinifigs(updatedFigs);
-    writeCache(CACHE_KEYS.minifigs, updatedFigs);
-    setLastCachedTime(localStorage.getItem(CACHE_KEYS.lastUpdated) || '');
-    setDetailItem({ type: 'MINIFIG', data: updatedItem });
-
-    const payload = {
-      fig_number: updatedItem.fig_number,
-      fig_name: updatedItem.fig_name,
-      theme: updatedItem.theme || null,
-      quantity: updatedItem.quantity || 1,
-      condition: nextCondition,
-      purchase_price: updatedItem.purchase_price || 0.0,
-      shelf_location: updatedItem.shelf_location || null,
-      notes: updatedItem.notes || null,
-      status: updatedItem.status || 'In Collection'
-    };
-
-    if (figItem.id < 0) {
-      updateOfflineQueueByTempId(figItem.id, payload, false);
+    if (item.id < 0) {
+      updateOfflineQueueByTempId(item.id, null, true);
       return;
     }
-
     if (!navigator.onLine) {
-      enqueueOfflineAction({
-        endpoint: `/minifigs/${figItem.id}`,
-        method: 'PUT',
-        body: payload,
-        label: `Condition: ${nextCondition} for Minifig ${figItem.fig_number}`
-      });
-      setSyncStatus(`📴 Saved Condition: ${nextCondition} offline.`);
+      enqueueOfflineAction({ endpoint: `/wishlist/${item.id}`, method: 'DELETE' });
       return;
     }
-
     try {
-      const res = await fetch(`${API_BASE}/minifigs/${figItem.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (res.ok) {
-        fetchMinifigs();
-      } else {
-        throw new Error("Server error");
-      }
-    } catch (err) {
-      enqueueOfflineAction({
-        endpoint: `/minifigs/${figItem.id}`,
-        method: 'PUT',
-        body: payload,
-        label: `Condition: ${nextCondition} for Minifig ${figItem.fig_number}`
-      });
-      setSyncStatus(`📴 Server unreachable — queued Condition update offline.`);
+      const res = await fetch(`${API_BASE}/wishlist/${item.id}`, { method: 'DELETE' });
+      if (!res.ok) enqueueOfflineAction({ endpoint: `/wishlist/${item.id}`, method: 'DELETE' });
+    } catch {
+      enqueueOfflineAction({ endpoint: `/wishlist/${item.id}`, method: 'DELETE' });
     }
   };
 
-  // --- SETS CRUD (WITH OFFLINE QUEUE FALLBACK) ---
-  const handleOpenModal = (setItem = null) => {
-    if (setItem) {
-      const { hasBox, cleanNotes } = parseSetBoxInfo(setItem);
-      setEditingSet(setItem);
-      setFormData({
-        set_number: setItem.set_number || '',
-        set_name: setItem.set_name || '',
-        theme: setItem.theme || '',
-        year_released: setItem.year_released > 0 ? String(setItem.year_released) : '',
-        quantity: setItem.quantity || 1,
-        condition: setItem.condition || 'New',
-        has_box: hasBox,
-        purchase_price: setItem.purchase_price || 0.0,
-        part_out_value: setItem.part_out_value || 0.0,
-        purchase_dt: setItem.purchase_dt || '',
-        new_shelf: setItem.new_shelf || '',
-        item_notes: cleanNotes,
-        store: setItem.store || '',
-        polybag: setItem.polybag || 'No'
+  const handleMoveWishToInventory = (wishItem) => {
+    if (wishItem.item_type === 'MINIFIG') {
+      setEditingFig(null);
+      setFigFormData({
+        fig_number: wishItem.item_number,
+        fig_name: wishItem.item_name,
+        theme: '',
+        quantity: 1,
+        condition: 'New',
+        purchase_price: wishItem.target_price || 0,
+        shelf_location: '',
+        notes: wishItem.notes || '',
+        status: 'In Collection'
       });
+      setIsFigModalOpen(true);
     } else {
       setEditingSet(null);
       setFormData({
-        set_number: '',
-        set_name: '',
+        set_number: wishItem.item_number,
+        set_name: wishItem.item_name,
         theme: '',
         year_released: '',
         quantity: 1,
         condition: 'New',
-        has_box: '',
-        purchase_price: 0.0,
-        part_out_value: 0.0,
-        purchase_dt: '',
+        has_box: 'Yes',
+        purchase_price: wishItem.target_price || 0,
+        retail_price: wishItem.target_price || 0,
+        part_out_value: 0,
+        purchase_dt: new Date().toISOString().split('T')[0],
         new_shelf: '',
-        item_notes: '',
+        item_notes: wishItem.notes || '',
         store: '',
         polybag: 'No'
       });
-    }
-    setIsModalOpen(true);
-  };
-
-  const buildSetPayload = () => {
-    const packedNotes = buildNotesWithBox(formData.item_notes, formData.has_box);
-    const parsedYear = parseInt(formData.year_released, 10);
-    return {
-      ...formData,
-      year_released: Number.isFinite(parsedYear) && parsedYear > 0 ? parsedYear : null,
-      part_out_value: parseFloat(formData.part_out_value) || 0.0,
-      item_notes: packedNotes
-    };
-  };
-
-  const applySetLocally = (payload, tempIdOverride = null) => {
-    let updated;
-    if (editingSet) {
-      updated = sets.map(s => s.id === editingSet.id ? { ...s, ...payload, _pendingSync: true } : s);
-    } else {
-      const tempItem = {
-        ...payload,
-        id: tempIdOverride || -Date.now(),
-        market_price_new: 0,
-        market_price_used: 0,
-        _pendingSync: true
-      };
-      updated = [tempItem, ...sets];
-    }
-    setSets(updated);
-    writeCache(CACHE_KEYS.sets, updated);
-    setLastCachedTime(localStorage.getItem(CACHE_KEYS.lastUpdated) || '');
-  };
-
-  const handleFormSubmit = async (e) => {
-    e.preventDefault();
-    const isTempOfflineItem = editingSet && editingSet.id < 0;
-    const endpoint = (editingSet && !isTempOfflineItem) ? `/sets/${editingSet.id}` : `/add-set`;
-    const method = (editingSet && !isTempOfflineItem) ? 'PUT' : 'POST';
-    const payload = buildSetPayload();
-
-    if (isTempOfflineItem) {
-      applySetLocally(payload);
-      updateOfflineQueueByTempId(editingSet.id, payload, false);
-      setIsModalOpen(false);
-      if (navigator.onLine) {
-        flushOfflineQueue(false);
-      } else {
-        setSyncStatus(`📴 Updated Set ${payload.set_number} in offline queue.`);
-      }
-      return;
-    }
-
-    if (!navigator.onLine) {
-      const tempId = editingSet ? null : -Date.now();
-      applySetLocally(payload, tempId);
-      enqueueOfflineAction({ endpoint, method, tempId, body: payload, label: `Set ${payload.set_number}` });
-      setIsModalOpen(false);
-      setSyncStatus(`📴 Saved Set ${payload.set_number} offline (will sync when back online).`);
-      return;
-    }
-
-    try {
-      const res = await fetch(`${API_BASE}${endpoint}`, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
-      if (res.ok) {
-        setIsModalOpen(false);
-        fetchSets();
-      } else {
-        throw new Error("Server returned error");
-      }
-    } catch (err) {
-      const tempId = editingSet ? null : -Date.now();
-      applySetLocally(payload, tempId);
-      enqueueOfflineAction({ endpoint, method, tempId, body: payload, label: `Set ${payload.set_number}` });
-      setIsModalOpen(false);
-      setSyncStatus(`📴 Server unreachable — saved Set ${payload.set_number} to offline queue.`);
+      setIsModalOpen(true);
     }
   };
 
-  const handleDeleteSet = async (id) => {
-    if (!window.confirm("Delete this set?")) return;
-    const updated = sets.filter(s => s.id !== id);
-    setSets(updated);
-    writeCache(CACHE_KEYS.sets, updated);
-    if (detailItem?.data?.id === id) setDetailItem(null);
-
-    if (id < 0) {
-      updateOfflineQueueByTempId(id, null, true);
-      setSyncStatus('🗑️ Removed unsynced set.');
-      return;
-    }
-
-    if (!navigator.onLine) {
-      enqueueOfflineAction({ endpoint: `/sets/${id}`, method: 'DELETE', label: `Delete set #${id}` });
-      setSyncStatus('📴 Set deleted offline (will sync when back online).');
-      return;
-    }
-
-    try {
-      const res = await fetch(`${API_BASE}/sets/${id}`, { method: 'DELETE' });
-      if (res.ok) fetchSets();
-    } catch (err) {
-      enqueueOfflineAction({ endpoint: `/sets/${id}`, method: 'DELETE', label: `Delete set #${id}` });
-      setSyncStatus('📴 Server unreachable — delete queued for sync.');
-    }
-  };
-
-  const handleQuickSellSet = (setItem) => {
-    const isUsed = setItem.condition && setItem.condition.toLowerCase() === 'used';
-    const activePrice = isUsed ? (setItem.market_price_used || 0) : (setItem.market_price_new || 0);
+  // --- SALES CRUD & RECORD SALE ---
+  const openAddSaleModal = (sourceItem = null, sourceType = 'SET') => {
     setEditingSale(null);
-    setSaleSourceItem({ type: 'SET', item: setItem });
-    setDeductFromInventory(true);
-    setSaleFormData({
-      item_number: setItem.set_number || '',
-      item_name: setItem.set_name || '',
-      item_type: 'SET',
-      sale_date: new Date().toISOString().split('T')[0],
-      sale_price: activePrice,
-      cost_price: setItem.purchase_price || 0.0,
-      platform_fees: 0.0,
-      shipping_cost: 0.0,
-      platform: 'eBay',
-      notes: setItem.new_shelf ? `Sold from shelf: ${setItem.new_shelf}` : ''
-    });
-    setIsSaleModalOpen(true);
-  };
-
-  // --- MINIFIGS CRUD (WITH OFFLINE QUEUE FALLBACK) ---
-  const handleOpenFigModal = (figItem = null) => {
-    if (figItem) {
-      setEditingFig(figItem);
-      setFigFormData({
-        fig_number: figItem.fig_number || '', fig_name: figItem.fig_name || '', theme: figItem.theme || '',
-        quantity: figItem.quantity || 1, condition: figItem.condition || 'New', purchase_price: figItem.purchase_price || 0.0,
-        shelf_location: figItem.shelf_location || '', notes: figItem.notes || '', status: figItem.status || 'In Collection'
-      });
-    } else {
-      setEditingFig(null);
-      setFigFormData({
-        fig_number: '', fig_name: '', theme: '', quantity: 1, condition: 'New', purchase_price: 0.0, shelf_location: '', notes: '', status: 'In Collection'
-      });
-    }
-    setIsFigModalOpen(true);
-  };
-
-  const applyFigLocally = (tempIdOverride = null) => {
-    let updated;
-    if (editingFig) {
-      updated = minifigs.map(f => f.id === editingFig.id ? { ...f, ...figFormData, _pendingSync: true } : f);
-    } else {
-      const tempItem = {
-        ...figFormData,
-        id: tempIdOverride || -Date.now(),
-        market_price_new: 0,
-        market_price_used: 0,
-        _pendingSync: true
-      };
-      updated = [tempItem, ...minifigs];
-    }
-    setMinifigs(updated);
-    writeCache(CACHE_KEYS.minifigs, updated);
-    setLastCachedTime(localStorage.getItem(CACHE_KEYS.lastUpdated) || '');
-  };
-
-  const handleFigFormSubmit = async (e) => {
-    e.preventDefault();
-    const isTempOfflineItem = editingFig && editingFig.id < 0;
-    const endpoint = (editingFig && !isTempOfflineItem) ? `/minifigs/${editingFig.id}` : `/add-minifig`;
-    const method = (editingFig && !isTempOfflineItem) ? 'PUT' : 'POST';
-
-    if (isTempOfflineItem) {
-      applyFigLocally();
-      updateOfflineQueueByTempId(editingFig.id, figFormData, false);
-      setIsFigModalOpen(false);
-      if (navigator.onLine) {
-        flushOfflineQueue(false);
-      } else {
-        setSyncStatus(`📴 Updated Minifig ${figFormData.fig_number} in offline queue.`);
-      }
-      return;
-    }
-
-    if (!navigator.onLine) {
-      const tempId = editingFig ? null : -Date.now();
-      applyFigLocally(tempId);
-      enqueueOfflineAction({ endpoint, method, tempId, body: figFormData, label: `Minifig ${figFormData.fig_number}` });
-      setIsFigModalOpen(false);
-      setSyncStatus(`📴 Saved Minifig ${figFormData.fig_number} offline (will sync when back online).`);
-      return;
-    }
-
-    try {
-      const res = await fetch(`${API_BASE}${endpoint}`, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(figFormData)
-      });
-      if (res.ok) {
-        setIsFigModalOpen(false);
-        fetchMinifigs();
-      } else {
-        throw new Error("Server returned error");
-      }
-    } catch (err) {
-      const tempId = editingFig ? null : -Date.now();
-      applyFigLocally(tempId);
-      enqueueOfflineAction({ endpoint, method, tempId, body: figFormData, label: `Minifig ${figFormData.fig_number}` });
-      setIsFigModalOpen(false);
-      setSyncStatus(`📴 Server unreachable — saved Minifig ${figFormData.fig_number} to offline queue.`);
-    }
-  };
-
-  const handleDeleteFig = async (id) => {
-    if (!window.confirm("Delete this minifigure?")) return;
-    const updated = minifigs.filter(f => f.id !== id);
-    setMinifigs(updated);
-    writeCache(CACHE_KEYS.minifigs, updated);
-    if (detailItem?.data?.id === id) setDetailItem(null);
-
-    if (id < 0) {
-      updateOfflineQueueByTempId(id, null, true);
-      setSyncStatus('🗑️ Removed unsynced minifigure.');
-      return;
-    }
-
-    if (!navigator.onLine) {
-      enqueueOfflineAction({ endpoint: `/minifigs/${id}`, method: 'DELETE', label: `Delete minifig #${id}` });
-      setSyncStatus('📴 Minifigure deleted offline (will sync when back online).');
-      return;
-    }
-
-    try {
-      const res = await fetch(`${API_BASE}/minifigs/${id}`, { method: 'DELETE' });
-      if (res.ok) fetchMinifigs();
-    } catch (err) {
-      enqueueOfflineAction({ endpoint: `/minifigs/${id}`, method: 'DELETE', label: `Delete minifig #${id}` });
-      setSyncStatus('📴 Server unreachable — delete queued for sync.');
-    }
-  };
-
-  const handleQuickSellFig = (figItem) => {
-    setEditingSale(null);
-    setSaleSourceItem({ type: 'MINIFIG', item: figItem });
-    setDeductFromInventory(true);
-    setSaleFormData({
-      item_number: figItem.fig_number || '',
-      item_name: figItem.fig_name || '',
-      item_type: 'MINIFIG',
-      sale_date: new Date().toISOString().split('T')[0],
-      sale_price: figItem.market_price_used || figItem.market_price_new || 0.0,
-      cost_price: figItem.purchase_price || 0.0,
-      platform_fees: 0.0,
-      shipping_cost: 0.0,
-      platform: 'eBay',
-      notes: `Sold from minifig status: ${figItem.status || 'For Sale'}`
-    });
-    setIsSaleModalOpen(true);
-  };
-
-  const handleFileChange = (e) => {
-    const file = e.target.files[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => setPreviewImage(reader.result);
-      reader.readAsDataURL(file);
-    }
-  };
-
-  const handleAnalyzePhoto = async () => {
-    if (!previewImage) return;
-    if (!navigator.onLine) {
-      alert("AI photo recognition requires an internet connection. You can still add the minifigure manually while offline!");
-      return;
-    }
-    setIsAnalyzing(true);
-    try {
-      const res = await fetch(`${API_BASE}/identify-minifig`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ image_base64: previewImage })
-      });
-      const data = await res.json();
-      setIsAnalyzing(false);
-      setIsScanModalOpen(false);
-      setPreviewImage(null);
-
-      setEditingFig(null);
-      setFigFormData({
-        fig_number: data.fig_number || '',
-        fig_name: data.fig_name || '',
-        theme: data.theme || '',
-        quantity: 1,
-        condition: 'New',
-        purchase_price: 0.0,
-        shelf_location: '',
-        notes: data.fig_number
-          ? `Identified via Brickognize (${data.confidence} confidence)`
-          : 'No confident match found — please enter manually',
-        status: 'In Collection'
-      });
-      setIsFigModalOpen(true);
-    } catch (err) {
-      console.error(err);
-      setIsAnalyzing(false);
-      alert("Error recognizing minifigure. Opening manual add form.");
-      setIsScanModalOpen(false);
-      handleOpenFigModal();
-    }
-  };
-
-  // --- WISHLIST CRUD (WITH OFFLINE QUEUE FALLBACK) ---
-  const handleOpenWishModal = (wishItem = null) => {
-    if (wishItem) {
-      setEditingWish(wishItem);
-      setWishFormData({
-        item_number: wishItem.item_number || '',
-        item_name: wishItem.item_name || '',
-        item_type: wishItem.item_type || 'SET',
-        target_price: wishItem.target_price || 0.0,
-        priority: wishItem.priority || 'Medium',
-        notes: wishItem.notes || ''
-      });
-    } else {
-      setEditingWish(null);
-      setWishFormData({
-        item_number: '',
-        item_name: '',
-        item_type: 'SET',
-        target_price: 0.0,
-        priority: 'Medium',
+    setSaleSourceItem(sourceItem);
+    setDeductFromInventory(Boolean(sourceItem));
+    if (sourceItem) {
+      const isFig = sourceType === 'MINIFIG';
+      setSaleFormData({
+        item_number: isFig ? sourceItem.fig_number : sourceItem.set_number,
+        item_name: isFig ? sourceItem.fig_name : sourceItem.set_name,
+        item_type: isFig ? 'MINIFIG' : 'SET',
+        sale_date: new Date().toISOString().split('T')[0],
+        sale_price: isFig ? (sourceItem.bricklink_avg_price || 0) : (sourceItem.part_out_value || sourceItem.retail_price || 0),
+        cost_price: sourceItem.purchase_price || 0,
+        platform_fees: 0,
+        shipping_cost: 0,
+        platform: 'eBay',
         notes: ''
       });
-    }
-    setIsWishModalOpen(true);
-  };
-
-  const applyWishLocally = (tempIdOverride = null) => {
-    let updated;
-    if (editingWish) {
-      updated = wishlist.map(w => w.id === editingWish.id ? { ...w, ...wishFormData, _pendingSync: true } : w);
     } else {
-      const tempItem = {
-        ...wishFormData,
-        id: tempIdOverride || -Date.now(),
-        market_price_new: 0,
-        market_price_used: 0,
-        _pendingSync: true
-      };
-      updated = [tempItem, ...wishlist];
-    }
-    setWishlist(updated);
-    writeCache(CACHE_KEYS.wishlist, updated);
-    setLastCachedTime(localStorage.getItem(CACHE_KEYS.lastUpdated) || '');
-  };
-
-  const handleWishFormSubmit = async (e) => {
-    e.preventDefault();
-    const isTempOfflineItem = editingWish && editingWish.id < 0;
-    const endpoint = (editingWish && !isTempOfflineItem) ? `/wishlist/${editingWish.id}` : `/add-wishlist`;
-    const method = (editingWish && !isTempOfflineItem) ? 'PUT' : 'POST';
-
-    if (isTempOfflineItem) {
-      applyWishLocally();
-      updateOfflineQueueByTempId(editingWish.id, wishFormData, false);
-      setIsWishModalOpen(false);
-      if (navigator.onLine) {
-        flushOfflineQueue(false);
-      } else {
-        setSyncStatus(`📴 Updated Wishlist ${wishFormData.item_number} in offline queue.`);
-      }
-      return;
-    }
-
-    if (!navigator.onLine) {
-      const tempId = editingWish ? null : -Date.now();
-      applyWishLocally(tempId);
-      enqueueOfflineAction({ endpoint, method, tempId, body: wishFormData, label: `Wishlist ${wishFormData.item_number}` });
-      setIsWishModalOpen(false);
-      setSyncStatus(`📴 Saved Wishlist ${wishFormData.item_number} offline (will sync when back online).`);
-      return;
-    }
-
-    try {
-      const res = await fetch(`${API_BASE}${endpoint}`, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(wishFormData)
-      });
-      if (res.ok) {
-        setIsWishModalOpen(false);
-        fetchWishlist();
-      } else {
-        throw new Error("Server returned error");
-      }
-    } catch (err) {
-      const tempId = editingWish ? null : -Date.now();
-      applyWishLocally(tempId);
-      enqueueOfflineAction({ endpoint, method, tempId, body: wishFormData, label: `Wishlist ${wishFormData.item_number}` });
-      setIsWishModalOpen(false);
-      setSyncStatus(`📴 Server unreachable — saved Wishlist ${wishFormData.item_number} to offline queue.`);
-    }
-  };
-
-  const handleDeleteWish = async (id) => {
-    if (!window.confirm("Delete this wishlist item?")) return;
-    const updated = wishlist.filter(w => w.id !== id);
-    setWishlist(updated);
-    writeCache(CACHE_KEYS.wishlist, updated);
-    if (detailItem?.data?.id === id) setDetailItem(null);
-
-    if (id < 0) {
-      updateOfflineQueueByTempId(id, null, true);
-      setSyncStatus('🗑️ Removed unsynced wishlist item.');
-      return;
-    }
-
-    if (!navigator.onLine) {
-      enqueueOfflineAction({ endpoint: `/wishlist/${id}`, method: 'DELETE', label: `Delete wishlist #${id}` });
-      setSyncStatus('📴 Wishlist item deleted offline (will sync when back online).');
-      return;
-    }
-
-    try {
-      const res = await fetch(`${API_BASE}/wishlist/${id}`, { method: 'DELETE' });
-      if (res.ok) fetchWishlist();
-    } catch (err) {
-      enqueueOfflineAction({ endpoint: `/wishlist/${id}`, method: 'DELETE', label: `Delete wishlist #${id}` });
-      setSyncStatus('📴 Server unreachable — delete queued for sync.');
-    }
-  };
-
-  // --- SALES CRUD (WITH AUTO-INVENTORY DEDUCTION & OFFLINE QUEUE FALLBACK) ---
-  const handleOpenSaleModal = (saleItem = null) => {
-    setSaleSourceItem(null);
-    setDeductFromInventory(false);
-    if (saleItem) {
-      setEditingSale(saleItem);
       setSaleFormData({
-        item_number: saleItem.item_number || '', item_name: saleItem.item_name || '', item_type: saleItem.item_type || 'SET',
-        sale_date: saleItem.sale_date || '', sale_price: saleItem.sale_price || 0.0, cost_price: saleItem.cost_price || 0.0,
-        platform_fees: saleItem.platform_fees || 0.0, shipping_cost: saleItem.shipping_cost || 0.0,
-        platform: saleItem.platform || 'eBay', notes: saleItem.notes || ''
-      });
-    } else {
-      setEditingSale(null);
-      setSaleFormData({
-        item_number: '', item_name: '', item_type: 'SET', sale_date: new Date().toISOString().split('T')[0],
-        sale_price: 0.0, cost_price: 0.0, platform_fees: 0.0, shipping_cost: 0.0, platform: 'eBay', notes: ''
+        item_number: '', item_name: '', item_type: 'SET',
+        sale_date: new Date().toISOString().split('T')[0],
+        sale_price: 0, cost_price: 0, platform_fees: 0, shipping_cost: 0, platform: 'eBay', notes: ''
       });
     }
     setIsSaleModalOpen(true);
   };
 
-  const applyInventoryDeduction = async () => {
-    if (!deductFromInventory || !saleSourceItem) return '';
-    const { type, item } = saleSourceItem;
-    const currentQty = item.quantity || 1;
-    const isSet = type === 'SET';
-    const basePath = isSet ? '/sets' : '/minifigs';
-
-    if (currentQty > 1) {
-      const newQty = currentQty - 1;
-      const updatePayload = isSet
-        ? {
-            set_number: item.set_number,
-            set_name: item.set_name,
-            theme: item.theme || null,
-            year_released: item.year_released > 0 ? item.year_released : null,
-            quantity: newQty,
-            condition: item.condition || 'New',
-            purchase_price: item.purchase_price || 0.0,
-            part_out_value: item.part_out_value || 0.0,
-            purchase_dt: item.purchase_dt || null,
-            new_shelf: item.new_shelf || null,
-            item_notes: item.item_notes || null,
-            store: item.store || null,
-            polybag: item.polybag || 'No'
-          }
-        : {
-            fig_number: item.fig_number,
-            fig_name: item.fig_name,
-            theme: item.theme || null,
-            quantity: newQty,
-            condition: item.condition || 'New',
-            purchase_price: item.purchase_price || 0.0,
-            shelf_location: item.shelf_location || null,
-            notes: item.notes || null,
-            status: item.status || 'In Collection'
-          };
-
-      if (isSet) {
-        const updatedSets = sets.map(s => s.id === item.id ? { ...s, quantity: newQty } : s);
-        setSets(updatedSets);
-        writeCache(CACHE_KEYS.sets, updatedSets);
-      } else {
-        const updatedFigs = minifigs.map(f => f.id === item.id ? { ...f, quantity: newQty } : f);
-        setMinifigs(updatedFigs);
-        writeCache(CACHE_KEYS.minifigs, updatedFigs);
-      }
-
-      if (item.id > 0) {
-        if (!navigator.onLine) {
-          enqueueOfflineAction({ endpoint: `${basePath}/${item.id}`, method: 'PUT', body: updatePayload, label: `Decrement ${type} #${item.id}` });
-        } else {
-          try {
-            const res = await fetch(`${API_BASE}${basePath}/${item.id}`, {
-              method: 'PUT',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(updatePayload)
-            });
-            if (res.ok) {
-              if (isSet) fetchSets();
-              else fetchMinifigs();
-            } else {
-              throw new Error("Server error");
-            }
-          } catch (err) {
-            enqueueOfflineAction({ endpoint: `${basePath}/${item.id}`, method: 'PUT', body: updatePayload, label: `Decrement ${type} #${item.id}` });
-          }
-        }
-      } else {
-        updateOfflineQueueByTempId(item.id, updatePayload, false);
-      }
-      return ` (Qty reduced ${currentQty} → ${newQty})`;
-    } else {
-      if (isSet) {
-        const updatedSets = sets.filter(s => s.id !== item.id);
-        setSets(updatedSets);
-        writeCache(CACHE_KEYS.sets, updatedSets);
-      } else {
-        const updatedFigs = minifigs.filter(f => f.id !== item.id);
-        setMinifigs(updatedFigs);
-        writeCache(CACHE_KEYS.minifigs, updatedFigs);
-      }
-
-      if (item.id > 0) {
-        if (!navigator.onLine) {
-          enqueueOfflineAction({ endpoint: `${basePath}/${item.id}`, method: 'DELETE', label: `Remove sold ${type} #${item.id}` });
-        } else {
-          try {
-            const res = await fetch(`${API_BASE}${basePath}/${item.id}`, { method: 'DELETE' });
-            if (res.ok) {
-              if (isSet) fetchSets();
-              else fetchMinifigs();
-            } else {
-              throw new Error("Server error");
-            }
-          } catch (err) {
-            enqueueOfflineAction({ endpoint: `${basePath}/${item.id}`, method: 'DELETE', label: `Remove sold ${type} #${item.id}` });
-          }
-        }
-      } else {
-        updateOfflineQueueByTempId(item.id, null, true);
-      }
-      return ' (Removed from active inventory)';
-    }
-  };
-
-  const applySaleLocally = (tempIdOverride = null) => {
-    const net_profit = (saleFormData.sale_price || 0) - ((saleFormData.cost_price || 0) + (saleFormData.platform_fees || 0) + (saleFormData.shipping_cost || 0));
-    let updated;
-    if (editingSale) {
-      updated = sales.map(s => s.id === editingSale.id ? { ...s, ...saleFormData, net_profit, _pendingSync: true } : s);
-    } else {
-      const tempItem = {
-        ...saleFormData,
-        id: tempIdOverride || -Date.now(),
-        net_profit,
-        _pendingSync: true
-      };
-      updated = [tempItem, ...sales];
-    }
-    setSales(updated);
-    writeCache(CACHE_KEYS.sales, updated);
-    setLastCachedTime(localStorage.getItem(CACHE_KEYS.lastUpdated) || '');
-  };
-
-  const handleSaleFormSubmit = async (e) => {
-    e.preventDefault();
-    const isTempOfflineItem = editingSale && editingSale.id < 0;
-    const endpoint = (editingSale && !isTempOfflineItem) ? `/sales/${editingSale.id}` : `/add-sale`;
-    const method = (editingSale && !isTempOfflineItem) ? 'PUT' : 'POST';
-
-    const deductNote = await applyInventoryDeduction();
+  const openEditSaleModal = (sale) => {
+    setEditingSale(sale);
     setSaleSourceItem(null);
     setDeductFromInventory(false);
+    setSaleFormData({
+      item_number: sale.item_number || '',
+      item_name: sale.item_name || '',
+      item_type: sale.item_type || 'SET',
+      sale_date: sale.sale_date || '',
+      sale_price: sale.sale_price || 0,
+      cost_price: sale.cost_price || 0,
+      platform_fees: sale.platform_fees || 0,
+      shipping_cost: sale.shipping_cost || 0,
+      platform: sale.platform || 'eBay',
+      notes: sale.notes || ''
+    });
+    setIsSaleModalOpen(true);
+  };
 
-    if (isTempOfflineItem) {
-      applySaleLocally();
-      updateOfflineQueueByTempId(editingSale.id, saleFormData, false);
+  const handleSaveSale = async (e) => {
+    e.preventDefault();
+    const payload = {
+      item_number: saleFormData.item_number.trim(),
+      item_name: saleFormData.item_name.trim(),
+      item_type: saleFormData.item_type,
+      sale_date: saleFormData.sale_date || new Date().toISOString().split('T')[0],
+      sale_price: parseFloat(saleFormData.sale_price) || 0,
+      cost_price: parseFloat(saleFormData.cost_price) || 0,
+      platform_fees: parseFloat(saleFormData.platform_fees) || 0,
+      shipping_cost: parseFloat(saleFormData.shipping_cost) || 0,
+      platform: saleFormData.platform || 'eBay',
+      notes: saleFormData.notes.trim() || null
+    };
+
+    if (editingSale) {
+      const updatedItem = { ...editingSale, ...payload, _pendingSync: !navigator.onLine };
+      const updatedList = sales.map(s => (s.id === editingSale.id ? updatedItem : s));
+      setSales(updatedList);
+      writeCache(CACHE_KEYS.sales, updatedList);
       setIsSaleModalOpen(false);
-      if (navigator.onLine) {
-        flushOfflineQueue(false);
-      } else {
-        setSyncStatus(`📴 Updated Sale ${saleFormData.item_number} in offline queue.`);
+
+      if (editingSale.id < 0) {
+        updateOfflineQueueByTempId(editingSale.id, payload, false);
+        return;
       }
-      return;
-    }
-
-    if (!navigator.onLine) {
-      const tempId = editingSale ? null : -Date.now();
-      applySaleLocally(tempId);
-      enqueueOfflineAction({ endpoint, method, tempId, body: saleFormData, label: `Sale ${saleFormData.item_number}` });
+      if (!navigator.onLine) {
+        enqueueOfflineAction({ endpoint: `/sales/${editingSale.id}`, method: 'PUT', body: payload });
+        return;
+      }
+      try {
+        const res = await fetch(`${API_BASE}/sales/${editingSale.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        if (res.ok) await fetchSales();
+        else enqueueOfflineAction({ endpoint: `/sales/${editingSale.id}`, method: 'PUT', body: payload });
+      } catch {
+        enqueueOfflineAction({ endpoint: `/sales/${editingSale.id}`, method: 'PUT', body: payload });
+      }
+    } else {
+      const tempId = -(Date.now() + Math.random());
+      const optimisticItem = { ...payload, id: tempId, created_at: new Date().toISOString(), _pendingSync: !navigator.onLine };
+      const updatedList = [optimisticItem, ...sales];
+      setSales(updatedList);
+      writeCache(CACHE_KEYS.sales, updatedList);
       setIsSaleModalOpen(false);
-      setSyncStatus(`📴 Logged sale for ${saleFormData.item_number} offline${deductNote}.`);
+
+      if (!navigator.onLine) {
+        enqueueOfflineAction({ endpoint: '/sales', method: 'POST', tempId, body: payload });
+      } else {
+        try {
+          const res = await fetch(`${API_BASE}/sales`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+          });
+          if (res.ok) await fetchSales();
+          else enqueueOfflineAction({ endpoint: '/sales', method: 'POST', tempId, body: payload });
+        } catch {
+          enqueueOfflineAction({ endpoint: '/sales', method: 'POST', tempId, body: payload });
+        }
+      }
+
+      // Deduct 1 from inventory if requested
+      if (deductFromInventory && saleSourceItem) {
+        const currentQty = saleSourceItem.quantity || 1;
+        if (saleFormData.item_type === 'MINIFIG') {
+          if (currentQty <= 1) {
+            const nextFigs = minifigs.filter(f => f.id !== saleSourceItem.id);
+            setMinifigs(nextFigs);
+            writeCache(CACHE_KEYS.minifigs, nextFigs);
+            if (saleSourceItem.id > 0) {
+              if (!navigator.onLine) enqueueOfflineAction({ endpoint: `/minifigs/${saleSourceItem.id}`, method: 'DELETE' });
+              else fetch(`${API_BASE}/minifigs/${saleSourceItem.id}`, { method: 'DELETE' }).catch(() => {});
+            }
+          } else {
+            const updatedFig = { ...saleSourceItem, quantity: currentQty - 1 };
+            const nextFigs = minifigs.map(f => (f.id === saleSourceItem.id ? updatedFig : f));
+            setMinifigs(nextFigs);
+            writeCache(CACHE_KEYS.minifigs, nextFigs);
+            if (saleSourceItem.id > 0) {
+              const figBody = {
+                fig_number: updatedFig.fig_number, fig_name: updatedFig.fig_name, theme: updatedFig.theme || null,
+                quantity: updatedFig.quantity, condition: updatedFig.condition, purchase_price: updatedFig.purchase_price || 0,
+                shelf_location: updatedFig.shelf_location || null, notes: updatedFig.notes || null, status: updatedFig.status || 'In Collection'
+              };
+              if (!navigator.onLine) enqueueOfflineAction({ endpoint: `/minifigs/${saleSourceItem.id}`, method: 'PUT', body: figBody });
+              else fetch(`${API_BASE}/minifigs/${saleSourceItem.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(figBody) }).catch(() => {});
+            }
+          }
+        } else {
+          if (currentQty <= 1) {
+            const nextSets = sets.filter(s => s.id !== saleSourceItem.id);
+            setSets(nextSets);
+            writeCache(CACHE_KEYS.sets, nextSets);
+            if (saleSourceItem.id > 0) {
+              if (!navigator.onLine) enqueueOfflineAction({ endpoint: `/sets/${saleSourceItem.id}`, method: 'DELETE' });
+              else fetch(`${API_BASE}/sets/${saleSourceItem.id}`, { method: 'DELETE' }).catch(() => {});
+            }
+          } else {
+            const updatedSet = { ...saleSourceItem, quantity: currentQty - 1 };
+            const nextSets = sets.map(s => (s.id === saleSourceItem.id ? updatedSet : s));
+            setSets(nextSets);
+            writeCache(CACHE_KEYS.sets, nextSets);
+            if (saleSourceItem.id > 0) {
+              const setBody = {
+                set_number: updatedSet.set_number, set_name: updatedSet.set_name, theme: updatedSet.theme || null,
+                year_released: updatedSet.year_released || null, quantity: updatedSet.quantity, condition: updatedSet.condition,
+                purchase_price: updatedSet.purchase_price || 0, retail_price: updatedSet.retail_price || 0,
+                part_out_value: updatedSet.part_out_value || 0, purchase_dt: updatedSet.purchase_dt || null,
+                new_shelf: updatedSet.new_shelf || null, item_notes: updatedSet.item_notes || null,
+                store: updatedSet.store || null, polybag: updatedSet.polybag || 'No'
+              };
+              if (!navigator.onLine) enqueueOfflineAction({ endpoint: `/sets/${saleSourceItem.id}`, method: 'PUT', body: setBody });
+              else fetch(`${API_BASE}/sets/${saleSourceItem.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(setBody) }).catch(() => {});
+            }
+          }
+        }
+      }
+    }
+  };
+
+  const handleDeleteSale = async (sale) => {
+    if (!window.confirm(`Delete sale record for ${sale.item_name}?`)) return;
+    const updatedList = sales.filter(s => s.id !== sale.id);
+    setSales(updatedList);
+    writeCache(CACHE_KEYS.sales, updatedList);
+
+    if (sale.id < 0) {
+      updateOfflineQueueByTempId(sale.id, null, true);
       return;
     }
-
+    if (!navigator.onLine) {
+      enqueueOfflineAction({ endpoint: `/sales/${sale.id}`, method: 'DELETE' });
+      return;
+    }
     try {
-      const res = await fetch(`${API_BASE}${endpoint}`, {
-        method,
+      const res = await fetch(`${API_BASE}/sales/${sale.id}`, { method: 'DELETE' });
+      if (!res.ok) enqueueOfflineAction({ endpoint: `/sales/${sale.id}`, method: 'DELETE' });
+    } catch {
+      enqueueOfflineAction({ endpoint: `/sales/${sale.id}`, method: 'DELETE' });
+    }
+  };
+
+  // --- AI IMAGE SCANNER ---
+  const handleScanImageChange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => setPreviewImage(ev.target.result);
+    reader.readAsDataURL(file);
+  };
+
+  const handleAnalyzeImage = async () => {
+    if (!previewImage) return;
+    setIsAnalyzing(true);
+    try {
+      const res = await fetch(`${API_BASE}/identify-image`, {
+        method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(saleFormData)
+        body: JSON.stringify({ image: previewImage })
       });
       if (res.ok) {
-        setIsSaleModalOpen(false);
-        fetchSales();
-        if (deductNote) {
-          setSyncStatus(`✅ Logged sale for ${saleFormData.item_number}${deductNote}`);
+        const result = await res.json();
+        setIsScanModalOpen(false);
+        setPreviewImage(null);
+        if (result.type === 'MINIFIG') {
+          setEditingFig(null);
+          setFigFormData({
+            fig_number: result.number || '',
+            fig_name: result.name || '',
+            theme: result.theme || '',
+            quantity: 1,
+            condition: 'Used',
+            purchase_price: 0,
+            shelf_location: '',
+            notes: 'Identified via AI Camera',
+            status: 'In Collection'
+          });
+          setIsFigModalOpen(true);
+        } else {
+          setEditingSet(null);
+          setFormData({
+            set_number: result.number || '',
+            set_name: result.name || '',
+            theme: result.theme || '',
+            year_released: result.year_released || '',
+            quantity: 1,
+            condition: 'New',
+            has_box: 'Yes',
+            purchase_price: 0,
+            retail_price: result.retail_price || 0,
+            part_out_value: result.part_out_value || 0,
+            purchase_dt: new Date().toISOString().split('T')[0],
+            new_shelf: '',
+            item_notes: 'Identified via AI Camera',
+            store: '',
+            polybag: 'No'
+          });
+          setIsModalOpen(true);
         }
       } else {
-        throw new Error("Server returned error");
+        alert("Could not identify LEGO item from image.");
       }
     } catch (err) {
-      const tempId = editingSale ? null : -Date.now();
-      applySaleLocally(tempId);
-      enqueueOfflineAction({ endpoint, method, tempId, body: saleFormData, label: `Sale ${saleFormData.item_number}` });
-      setIsSaleModalOpen(false);
-      setSyncStatus(`📴 Server unreachable — saved Sale ${saleFormData.item_number} to offline queue${deductNote}.`);
+      alert("Image analysis requires an internet connection.");
+    } finally {
+      setIsAnalyzing(false);
     }
   };
 
-  const handleDeleteSale = async (id) => {
-    if (!window.confirm("Delete this sale entry?")) return;
-    const updated = sales.filter(s => s.id !== id);
-    setSales(updated);
-    writeCache(CACHE_KEYS.sales, updated);
+  // --- DERIVED FILTERED & SORTED LISTS ---
+  const setThemes = Array.from(new Set(sets.map(s => String(s.theme || '').trim()).filter(Boolean))).sort();
+  const figThemes = Array.from(new Set(minifigs.map(f => String(f.theme || '').trim()).filter(Boolean))).sort();
 
-    if (id < 0) {
-      updateOfflineQueueByTempId(id, null, true);
-      setSyncStatus('🗑️ Removed unsynced sale.');
-      return;
-    }
-
-    if (!navigator.onLine) {
-      enqueueOfflineAction({ endpoint: `/sales/${id}`, method: 'DELETE', label: `Delete sale #${id}` });
-      setSyncStatus('📴 Sale deleted offline (will sync when back online).');
-      return;
-    }
-
-    try {
-      const res = await fetch(`${API_BASE}/sales/${id}`, { method: 'DELETE' });
-      if (res.ok) fetchSales();
-    } catch (err) {
-      enqueueOfflineAction({ endpoint: `/sales/${id}`, method: 'DELETE', label: `Delete sale #${id}` });
-      setSyncStatus('📴 Server unreachable — delete queued for sync.');
-    }
-  };
-
-  const sortData = (data, getValFunc) => {
-    return [...data].sort((a, b) => {
+  const filteredSets = sets
+    .filter(s => {
+      if (filterPolybag !== 'ALL' && (s.polybag || 'No') !== filterPolybag) return false;
+      if (filterSetTheme !== 'ALL' && String(s.theme || '').trim() !== filterSetTheme) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        const hay = `${s.set_number} ${s.set_name} ${s.theme || ''} ${s.new_shelf || ''} ${s.store || ''} ${s.item_notes || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      let valA, valB;
       if (sortField === 'date_added') {
-        const aRank = getDateAddedRank(a);
-        const bRank = getDateAddedRank(b);
-        return sortOrder === 'asc' ? aRank - bRank : bRank - aRank;
+        valA = getDateAddedRank(a);
+        valB = getDateAddedRank(b);
+      } else if (sortField === 'set_number') {
+        valA = String(a.set_number || '');
+        valB = String(b.set_number || '');
+      } else if (sortField === 'set_name') {
+        valA = String(a.set_name || '').toLowerCase();
+        valB = String(b.set_name || '').toLowerCase();
+      } else if (sortField === 'year_released') {
+        valA = Number(a.year_released) || 0;
+        valB = Number(b.year_released) || 0;
+      } else if (sortField === 'retail_price') {
+        valA = Number(a.retail_price) || 0;
+        valB = Number(b.retail_price) || 0;
+      } else if (sortField === 'part_out_value') {
+        valA = Number(a.part_out_value) || 0;
+        valB = Number(b.part_out_value) || 0;
+      } else {
+        valA = getDateAddedRank(a);
+        valB = getDateAddedRank(b);
       }
-
-      if (sortField === 'year_released') {
-        const aYear = Number(a.year_released) > 0 ? Number(a.year_released) : null;
-        const bYear = Number(b.year_released) > 0 ? Number(b.year_released) : null;
-        if (aYear === null && bYear === null) return 0;
-        if (aYear === null) return 1;
-        if (bYear === null) return -1;
-        return sortOrder === 'asc' ? aYear - bYear : bYear - aYear;
-      }
-
-      let aVal = getValFunc(a, sortField);
-      let bVal = getValFunc(b, sortField);
-
-      if (aVal === null || aVal === undefined) aVal = '';
-      if (bVal === null || bVal === undefined) bVal = '';
-
-      if (typeof aVal === 'number' && typeof bVal === 'number') {
-        return sortOrder === 'asc' ? aVal - bVal : bVal - aVal;
-      }
-
-      aVal = aVal.toString().toLowerCase();
-      bVal = bVal.toString().toLowerCase();
-
-      if (aVal < bVal) return sortOrder === 'asc' ? -1 : 1;
-      if (aVal > bVal) return sortOrder === 'asc' ? 1 : -1;
+      if (valA < valB) return sortOrder === 'asc' ? -1 : 1;
+      if (valA > valB) return sortOrder === 'asc' ? 1 : -1;
       return 0;
     });
-  };
 
-  const availableSetThemes = Array.from(new Set(sets.map(s => s.theme).filter(Boolean))).sort();
-  const availableFigThemes = Array.from(new Set(minifigs.map(f => f.theme).filter(Boolean))).sort();
+  const filteredMinifigs = minifigs
+    .filter(f => {
+      if (minifigStatusFilter !== 'ALL' && (f.status || 'In Collection') !== minifigStatusFilter) return false;
+      if (filterFigTheme !== 'ALL' && String(f.theme || '').trim() !== filterFigTheme) return false;
+      if (minifigSearchQuery.trim()) {
+        const q = minifigSearchQuery.toLowerCase();
+        const hay = `${f.fig_number} ${f.fig_name} ${f.theme || ''} ${f.shelf_location || ''} ${f.notes || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    })
+    .sort((a, b) => getDateAddedRank(b) - getDateAddedRank(a));
 
-  const filteredSets = sets.filter(s => {
-    const q = searchQuery.toLowerCase();
-    const matchesSearch = s.set_name?.toLowerCase().includes(q) || 
-                          s.set_number?.toLowerCase().includes(q) ||
-                          s.theme?.toLowerCase().includes(q) ||
-                          (s.year_released > 0 && String(s.year_released).includes(q)) ||
-                          s.store?.toLowerCase().includes(q) ||
-                          s.item_notes?.toLowerCase().includes(q);
-    if (!matchesSearch) return false;
-    if (filterSetTheme !== 'ALL' && (s.theme || '') !== filterSetTheme) return false;
-    if (filterPolybag === 'YES') return (s.polybag?.toLowerCase() === 'yes' || s.polybag?.toLowerCase() === 'true');
-    if (filterPolybag === 'NO') return (!s.polybag || s.polybag?.toLowerCase() === 'no' || s.polybag?.toLowerCase() === 'false');
-    return true;
-  });
+  const filteredWishlist = wishlist
+    .filter(w => {
+      if (!wishlistSearchQuery.trim()) return true;
+      const q = wishlistSearchQuery.toLowerCase();
+      return `${w.item_number} ${w.item_name} ${w.notes || ''}`.toLowerCase().includes(q);
+    })
+    .sort((a, b) => getDateAddedRank(b) - getDateAddedRank(a));
 
-  const sortedSets = sortData(filteredSets, (item, field) => {
-    if (field === 'market_price') {
-      const isUsed = item.condition && item.condition.toLowerCase() === 'used';
-      return isUsed ? (item.market_price_used || 0) : (item.market_price_new || 0);
-    }
-    return item[field];
-  });
+  const filteredSales = sales
+    .filter(s => {
+      if (!salesSearchQuery.trim()) return true;
+      const q = salesSearchQuery.toLowerCase();
+      return `${s.item_number} ${s.item_name} ${s.platform || ''} ${s.notes || ''}`.toLowerCase().includes(q);
+    })
+    .sort((a, b) => String(b.sale_date || '').localeCompare(String(a.sale_date || '')));
 
-  const totalSets = filteredSets.reduce((acc, s) => acc + (s.quantity || 1), 0);
-  const totalCost = filteredSets.reduce((acc, s) => acc + ((s.purchase_price || 0) * (s.quantity || 1)), 0);
-  const totalMarketVal = filteredSets.reduce((acc, s) => {
-    const isUsed = s.condition && s.condition.toLowerCase() === 'used';
-    const price = isUsed ? (s.market_price_used || 0) : (s.market_price_new || 0);
-    return acc + (price * (s.quantity || 1));
-  }, 0);
-
-  const filteredMinifigs = minifigs.filter(f => {
-    const q = minifigSearchQuery.toLowerCase();
-    const matchesSearch = f.fig_name?.toLowerCase().includes(q) || 
-                          f.fig_number?.toLowerCase().includes(q) || 
-                          f.theme?.toLowerCase().includes(q) || 
-                          f.notes?.toLowerCase().includes(q);
-    if (!matchesSearch) return false;
-    if (filterFigTheme !== 'ALL' && (f.theme || '') !== filterFigTheme) return false;
-    if (minifigStatusFilter !== 'ALL' && (f.status || 'In Collection') !== minifigStatusFilter) return false;
-    return true;
-  });
-
-  const sortedMinifigs = sortData(filteredMinifigs, (item, field) => {
-    if (field === 'market_price') {
-      const isUsed = item.condition && item.condition.toLowerCase() === 'used';
-      return isUsed ? (item.market_price_used || 0) : (item.market_price_new || 0);
-    }
-    return item[field];
-  });
-
-  const totalFigQty = filteredMinifigs.reduce((acc, f) => acc + (f.quantity || 1), 0);
-  const totalFigCost = filteredMinifigs.reduce((acc, f) => acc + ((f.purchase_price || 0) * (f.quantity || 1)), 0);
-  const totalFigMarketVal = filteredMinifigs.reduce((acc, f) => {
-    const isUsed = f.condition && f.condition.toLowerCase() === 'used';
-    const price = isUsed ? (f.market_price_used || 0) : (f.market_price_new || 0);
-    return acc + (price * (f.quantity || 1));
-  }, 0);
-
-  const filteredWishlist = wishlist.filter(w => {
-    const q = wishlistSearchQuery.toLowerCase();
-    return w.item_name?.toLowerCase().includes(q) || w.item_number?.toLowerCase().includes(q) || w.notes?.toLowerCase().includes(q);
-  });
-
-  const sortedWishlist = sortData(filteredWishlist, (item, field) => item[field]);
-  const totalWishTarget = filteredWishlist.reduce((acc, w) => acc + (w.target_price || 0), 0);
-
-  const filteredSales = sales.filter(s => {
-    const q = salesSearchQuery.toLowerCase();
-    return s.item_name?.toLowerCase().includes(q) || s.item_number?.toLowerCase().includes(q) || s.platform?.toLowerCase().includes(q) || s.notes?.toLowerCase().includes(q);
-  });
-
-  const sortedSales = sortData(filteredSales, (item, field) => item[field]);
-  const totalRevenue = filteredSales.reduce((acc, s) => acc + (s.sale_price || 0), 0);
-  const totalNetProfit = filteredSales.reduce((acc, s) => acc + (s.net_profit || 0), 0);
-  const totalSalesCost = filteredSales.reduce((acc, s) => acc + (s.cost_price || 0), 0);
-  const overallROI = totalSalesCost > 0 ? ((totalNetProfit / totalSalesCost) * 100).toFixed(1) : '0.0';
-
-  // --- DASHBOARD AGGREGATIONS ---
-  const allSetsQty = sets.reduce((acc, s) => acc + (s.quantity || 1), 0);
-  const allSetsCost = sets.reduce((acc, s) => acc + ((s.purchase_price || 0) * (s.quantity || 1)), 0);
-  const allSetsMarket = sets.reduce((acc, s) => {
-    const isUsed = s.condition && s.condition.toLowerCase() === 'used';
-    const price = isUsed ? (s.market_price_used || 0) : (s.market_price_new || 0);
-    return acc + (price * (s.quantity || 1));
-  }, 0);
-
-  const allFigsQty = minifigs.reduce((acc, f) => acc + (f.quantity || 1), 0);
-  const allFigsCost = minifigs.reduce((acc, f) => acc + ((f.purchase_price || 0) * (f.quantity || 1)), 0);
-  const allFigsMarket = minifigs.reduce((acc, f) => {
-    const isUsed = f.condition && f.condition.toLowerCase() === 'used';
-    const price = isUsed ? (f.market_price_used || 0) : (f.market_price_new || 0);
-    return acc + (price * (f.quantity || 1));
-  }, 0);
-
-  const portfolioCost = allSetsCost + allFigsCost;
-  const portfolioMarket = allSetsMarket + allFigsMarket;
-  const unrealizedGain = portfolioMarket - portfolioCost;
-  const portfolioROI = portfolioCost > 0 ? ((unrealizedGain / portfolioCost) * 100).toFixed(1) : '0.0';
-  const allSalesProfit = sales.reduce((acc, s) => acc + (s.net_profit || 0), 0);
-
-  const themeBreakdownMap = {};
-  sets.forEach(s => {
-    const t = s.theme && s.theme.trim() ? s.theme.trim() : 'Uncategorized';
-    const qty = s.quantity || 1;
-    const isUsed = s.condition && s.condition.toLowerCase() === 'used';
-    const price = isUsed ? (s.market_price_used || 0) : (s.market_price_new || 0);
-    if (!themeBreakdownMap[t]) themeBreakdownMap[t] = { theme: t, setsQty: 0, figsQty: 0, cost: 0, market: 0 };
-    themeBreakdownMap[t].setsQty += qty;
-    themeBreakdownMap[t].cost += (s.purchase_price || 0) * qty;
-    themeBreakdownMap[t].market += price * qty;
-  });
-  minifigs.forEach(f => {
-    const t = f.theme && f.theme.trim() ? f.theme.trim() : 'Uncategorized';
-    const qty = f.quantity || 1;
-    const isUsed = f.condition && f.condition.toLowerCase() === 'used';
-    const price = isUsed ? (f.market_price_used || 0) : (f.market_price_new || 0);
-    if (!themeBreakdownMap[t]) themeBreakdownMap[t] = { theme: t, setsQty: 0, figsQty: 0, cost: 0, market: 0 };
-    themeBreakdownMap[t].figsQty += qty;
-    themeBreakdownMap[t].cost += (f.purchase_price || 0) * qty;
-    themeBreakdownMap[t].market += price * qty;
-  });
-  const themeBreakdown = Object.values(themeBreakdownMap).sort((a, b) => b.market - a.market || (b.setsQty + b.figsQty) - (a.setsQty + a.figsQty));
-
-  const shelfBreakdownMap = {};
-  sets.forEach(s => {
-    const sh = s.new_shelf && s.new_shelf.trim() ? s.new_shelf.trim() : 'Unassigned';
-    const qty = s.quantity || 1;
-    const isUsed = s.condition && s.condition.toLowerCase() === 'used';
-    const price = isUsed ? (s.market_price_used || 0) : (s.market_price_new || 0);
-    if (!shelfBreakdownMap[sh]) shelfBreakdownMap[sh] = { shelf: sh, count: 0, market: 0 };
-    shelfBreakdownMap[sh].count += qty;
-    shelfBreakdownMap[sh].market += price * qty;
-  });
-  minifigs.forEach(f => {
-    const sh = f.shelf_location && f.shelf_location.trim() ? f.shelf_location.trim() : 'Unassigned';
-    const qty = f.quantity || 1;
-    const isUsed = f.condition && f.condition.toLowerCase() === 'used';
-    const price = isUsed ? (f.market_price_used || 0) : (f.market_price_new || 0);
-    if (!shelfBreakdownMap[sh]) shelfBreakdownMap[sh] = { shelf: sh, count: 0, market: 0 };
-    shelfBreakdownMap[sh].count += qty;
-    shelfBreakdownMap[sh].market += price * qty;
-  });
-  const shelfBreakdown = Object.values(shelfBreakdownMap).sort((a, b) => b.market - a.market || b.count - a.count);
-
-  const renderSortArrow = (field) => {
-    if (sortField !== field) return null;
-    return sortOrder === 'asc' ? ' ▲' : ' ▼';
-  };
-
-  const renderSortControl = (options) => (
-    <div className="filter-group">
-      <label>Sort:</label>
-      <select
-        value={sortField}
-        onChange={(e) => {
-          const val = e.target.value;
-          setSortField(val);
-          setSortOrder(val === 'date_added' || val === 'sale_date' || val === 'year_released' || val === 'part_out_value' ? 'desc' : 'asc');
-        }}
-      >
-        {options.map(opt => (
-          <option key={opt.value} value={opt.value}>{opt.label}</option>
-        ))}
-      </select>
-      <button
-        type="button"
-        className="btn-icon"
-        title="Toggle Sort Direction"
-        onClick={() => setSortOrder(prev => prev === 'asc' ? 'desc' : 'asc')}
-      >
-        {sortOrder === 'asc' ? '↑' : '↓'}
-      </button>
-      <button
-        type="button"
-        className={`btn btn-sm ${sortField === 'date_added' ? 'btn-primary' : 'btn-secondary'}`}
-        title="Sort by Date Added (Newest First)"
-        onClick={() => {
-          if (sortField === 'date_added') {
-            setSortOrder(prev => prev === 'desc' ? 'asc' : 'desc');
-          } else {
-            setSortField('date_added');
-            setSortOrder('desc');
-          }
-        }}
-      >
-        🕒 Date Added{sortField === 'date_added' ? (sortOrder === 'desc' ? ' ↓' : ' ↑') : ''}
-      </button>
-    </div>
+  // Portfolio Metrics
+  const totalSetsQty = sets.reduce((acc, s) => acc + (Number(s.quantity) || 1), 0);
+  const totalSetsCost = sets.reduce((acc, s) => acc + (Number(s.purchase_price) || 0) * (Number(s.quantity) || 1), 0);
+  const totalSetsRetail = sets.reduce((acc, s) => acc + (Number(s.retail_price) || 0) * (Number(s.quantity) || 1), 0);
+  const totalSetsPartOut = sets.reduce((acc, s) => acc + (Number(s.part_out_value) || 0) * (Number(s.quantity) || 1), 0);
+  const totalFigsQty = minifigs.reduce((acc, f) => acc + (Number(f.quantity) || 1), 0);
+  const totalSalesRevenue = sales.reduce((acc, s) => acc + (Number(s.sale_price) || 0), 0);
+  const totalSalesNetProfit = sales.reduce(
+    (acc, s) => acc + ((Number(s.sale_price) || 0) - (Number(s.cost_price) || 0) - (Number(s.platform_fees) || 0) - (Number(s.shipping_cost) || 0)),
+    0
   );
 
   return (
     <div className="app-container">
+      {/* HEADER */}
       <header className="app-header">
-        <div>
-          <h1>🧱 LEGO Tracker</h1>
-          <div style={{ fontSize: '0.72rem', opacity: 0.85, marginTop: '2px' }}>
-            {isOnline ? '🟢 Online' : '📴 Offline'}
-            {pendingQueue.length > 0 ? ` · 🟡 ${pendingQueue.length} pending` : ''}
-            {lastCachedTime ? ` · Saved: ${lastCachedTime}` : ''}
+        <div className="header-left">
+          <h1>🧱 LEGO Inventory &amp; Part-Out Tracker</h1>
+          <div className="status-bar">
+            <span className={`badge ${isOnline ? 'badge-online' : 'badge-offline'}`}>
+              {isOnline ? '🟢 Online' : '🔴 Offline Mode'}
+            </span>
+            {pendingQueue.length > 0 && (
+              <span className="badge badge-warning">⏳ {pendingQueue.length} Pending Sync</span>
+            )}
+            {lastCachedTime && <span className="cache-time">Cached: {lastCachedTime}</span>}
           </div>
         </div>
         <div className="header-actions">
-          <button
-            className="btn btn-secondary"
-            title="Import items from CSV"
-            onClick={handleOpenImportModal}
-          >
-            📤 Import
-          </button>
-          <button 
-            className="btn btn-secondary" 
-            title="Export active tab to CSV"
-            onClick={() => exportToCSV(
-              activeTab === 'minifigs' ? minifigs : 
-              activeTab === 'wishlist' ? wishlist : 
-              activeTab === 'sales' ? sales : sets, 
-              `${activeTab}_export.csv`
-            )}
-          >
-            📥 CSV
-          </button>
-          <button className="btn btn-primary" onClick={handleSync}>
-            {pendingQueue.length > 0 ? `Sync (${pendingQueue.length})` : 'Sync'}
-          </button>
+          <button className="btn btn-secondary" onClick={() => setIsScanModalOpen(true)}>📷 AI Scan</button>
+          <button className="btn btn-secondary" onClick={handleOpenImportModal}>📥 Import CSV</button>
+          <button className="btn btn-primary" onClick={handleSync}>🔄 Sync BrickLink</button>
         </div>
       </header>
 
-      <nav className="tab-bar">
-        <button className={`tab-btn ${activeTab === 'sets' ? 'active' : ''}`} onClick={() => { setActiveTab('sets'); setSortField('date_added'); setSortOrder('desc'); }}>
+      {syncStatus && (
+        <div className="sync-banner">
+          <span>{syncStatus}</span>
+          <button className="btn-close-banner" onClick={() => setSyncStatus('')}>✕</button>
+        </div>
+      )}
+
+      {/* SUMMARY METRICS */}
+      <section className="metrics-grid">
+        <div className="metric-card">
+          <div className="metric-label">Sets Owned</div>
+          <div className="metric-value">{totalSetsQty} <small>({sets.length} unique)</small></div>
+        </div>
+        <div className="metric-card">
+          <div className="metric-label">Sets Cost Basis</div>
+          <div className="metric-value">${totalSetsCost.toFixed(2)}</div>
+        </div>
+        <div className="metric-card">
+          <div className="metric-label">Total MSRP Value</div>
+          <div className="metric-value">${totalSetsRetail.toFixed(2)}</div>
+        </div>
+        <div className="metric-card">
+          <div className="metric-label">Est. Part-Out Value</div>
+          <div className="metric-value text-green">${totalSetsPartOut.toFixed(2)}</div>
+        </div>
+        <div className="metric-card">
+          <div className="metric-label">Minifigs Owned</div>
+          <div className="metric-value">{totalFigsQty}</div>
+        </div>
+        <div className="metric-card">
+          <div className="metric-label">Net Sales Profit</div>
+          <div className={`metric-value ${totalSalesNetProfit >= 0 ? 'text-green' : 'text-red'}`}>
+            ${totalSalesNetProfit.toFixed(2)} <small>(Rev: ${totalSalesRevenue.toFixed(2)})</small>
+          </div>
+        </div>
+      </section>
+
+      {/* NAVIGATION TABS */}
+      <nav className="tabs-nav">
+        <button className={`tab-btn ${activeTab === 'sets' ? 'active' : ''}`} onClick={() => setActiveTab('sets')}>
           📦 Sets ({sets.length})
         </button>
-        <button className={`tab-btn ${activeTab === 'minifigs' ? 'active' : ''}`} onClick={() => { setActiveTab('minifigs'); setSortField('date_added'); setSortOrder('desc'); }}>
-          🦸 Minifigs ({minifigs.length})
+        <button className={`tab-btn ${activeTab === 'minifigs' ? 'active' : ''}`} onClick={() => setActiveTab('minifigs')}>
+          🧍 Minifigs ({minifigs.length})
         </button>
-        <button className={`tab-btn ${activeTab === 'dashboard' ? 'active' : ''}`} onClick={() => setActiveTab('dashboard')}>
-          📊 Stats
-        </button>
-        <button className={`tab-btn ${activeTab === 'wishlist' ? 'active' : ''}`} onClick={() => { setActiveTab('wishlist'); setSortField('date_added'); setSortOrder('desc'); }}>
+        <button className={`tab-btn ${activeTab === 'wishlist' ? 'active' : ''}`} onClick={() => setActiveTab('wishlist')}>
           ⭐ Wishlist ({wishlist.length})
         </button>
-        <button className={`tab-btn ${activeTab === 'sales' ? 'active' : ''}`} onClick={() => { setActiveTab('sales'); setSortField('sale_date'); setSortOrder('desc'); }}>
-          💰 Sales ({sales.length})
+        <button className={`tab-btn ${activeTab === 'sales' ? 'active' : ''}`} onClick={() => setActiveTab('sales')}>
+          💰 Sales Ledger ({sales.length})
         </button>
       </nav>
 
-      {!isOnline && (
-        <div className="sync-banner" style={{ backgroundColor: '#b45309' }}>
-          📴 Offline Mode — Edits save locally and upload automatically when reconnected
-        </div>
-      )}
-
-      {syncStatus && <div className="sync-banner">{syncStatus}</div>}
-
-      {/* TAB 1: SETS INVENTORY */}
+      {/* TAB 1: SETS */}
       {activeTab === 'sets' && (
-        <>
-          <section className="stats-row">
-            <div className="stat-card"><h3>Total Items</h3><p>{totalSets}</p></div>
-            <div className="stat-card"><h3>Total Investment</h3><p>${totalCost.toFixed(2)}</p></div>
-            <div className="stat-card"><h3>Market Value</h3><p>${totalMarketVal.toFixed(2)}</p></div>
-          </section>
+        <div className="tab-content">
+          <div className="toolbar">
+            <input
+              type="text"
+              className="search-input"
+              placeholder="Search set #, name, theme, shelf, store..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            <select className="filter-select" value={filterSetTheme} onChange={(e) => setFilterSetTheme(e.target.value)}>
+              <option value="ALL">All Themes</option>
+              {setThemes.map(t => <option key={t} value={t}>{t}</option>)}
+            </select>
+            <select className="filter-select" value={filterPolybag} onChange={(e) => setFilterPolybag(e.target.value)}>
+              <option value="ALL">Sets &amp; Polybags</option>
+              <option value="No">Boxed Sets Only</option>
+              <option value="Yes">Polybags Only</option>
+            </select>
+            <select className="filter-select" value={sortField} onChange={(e) => handleSort(e.target.value)}>
+              <option value="date_added">Sort: Date Added</option>
+              <option value="set_number">Sort: Set #</option>
+              <option value="set_name">Sort: Name</option>
+              <option value="year_released">Sort: Year</option>
+              <option value="retail_price">Sort: MSRP</option>
+              <option value="part_out_value">Sort: Part-Out Value</option>
+            </select>
+            <button className="btn btn-secondary" onClick={() => setSortOrder(o => o === 'asc' ? 'desc' : 'asc')}>
+              {sortOrder === 'asc' ? '⬆️ Asc' : '⬇️ Desc'}
+            </button>
+            <button className="btn btn-secondary" onClick={() => exportToCSV(filteredSets, 'sets_inventory.csv')}>
+              📤 Export CSV
+            </button>
+            <button className="btn btn-primary" onClick={openAddSetModal}>+ Add Set</button>
+          </div>
 
-          <section className="controls-row">
-            <input type="text" placeholder="Search name, set #, year, theme, store..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="search-input" />
-            <div className="filter-group">
-              <label>Theme:</label>
-              <select value={filterSetTheme} onChange={(e) => setFilterSetTheme(e.target.value)}>
-                <option value="ALL">All Themes</option>
-                {availableSetThemes.map(t => (
-                  <option key={t} value={t}>{t}</option>
-                ))}
-              </select>
-            </div>
-            <div className="filter-group">
-              <label>Polybag:</label>
-              <select value={filterPolybag} onChange={(e) => setFilterPolybag(e.target.value)}>
-                <option value="ALL">All</option><option value="YES">Polybags Only</option><option value="NO">Sets Only</option>
-              </select>
-            </div>
-            {renderSortControl([
-              { value: 'date_added', label: 'Date Added' },
-              { value: 'year_released', label: 'Release Year' },
-              { value: 'set_number', label: 'Set #' },
-              { value: 'set_name', label: 'Name' },
-              { value: 'theme', label: 'Theme' },
-              { value: 'market_price', label: 'Market Value' },
-              { value: 'part_out_value', label: 'Part-Out Value' },
-              { value: 'purchase_price', label: 'Cost' },
-              { value: 'new_shelf', label: 'Shelf' },
-              { value: 'purchase_dt', label: 'Purchased' },
-              { value: 'quantity', label: 'Qty' }
-            ])}
-            <button className="btn btn-success" onClick={() => handleOpenModal()}>+ Add Set</button>
-          </section>
-
-          {loadingSets ? <div className="loading-spinner">Loading inventory...</div> : (
+          {loadingSets ? (
+            <p className="loading-text">Loading sets...</p>
+          ) : filteredSets.length === 0 ? (
+            <p className="empty-text">No LEGO sets found. Click "+ Add Set" or import a CSV.</p>
+          ) : (
             <div className="table-responsive">
-              <table className="inventory-table">
+              <table className="data-table">
                 <thead>
                   <tr>
                     <th>Image</th>
-                    <th onClick={() => handleSort('set_number')} style={{ cursor: 'pointer' }}>Set #{renderSortArrow('set_number')}</th>
-                    <th onClick={() => handleSort('set_name')} style={{ cursor: 'pointer' }}>Name{renderSortArrow('set_name')}</th>
-                    <th onClick={() => handleSort('quantity')} style={{ cursor: 'pointer' }}>Qty{renderSortArrow('quantity')}</th>
-                    <th onClick={() => handleSort('condition')} style={{ cursor: 'pointer' }}>Cond.{renderSortArrow('condition')}</th>
-                    <th onClick={() => handleSort('purchase_price')} style={{ cursor: 'pointer' }}>Cost{renderSortArrow('purchase_price')}</th>
-                    <th onClick={() => handleSort('market_price')} style={{ cursor: 'pointer' }}>Market Value{renderSortArrow('market_price')}</th>
-                    <th onClick={() => handleSort('part_out_value')} style={{ cursor: 'pointer' }}>Part-Out{renderSortArrow('part_out_value')}</th>
-                    <th onClick={() => handleSort('new_shelf')} style={{ cursor: 'pointer' }}>Shelf{renderSortArrow('new_shelf')}</th>
-                    <th onClick={() => handleSort('theme')} style={{ cursor: 'pointer' }}>Theme{renderSortArrow('theme')}</th>
-                    <th onClick={() => handleSort('purchase_dt')} style={{ cursor: 'pointer' }}>Purchased{renderSortArrow('purchase_dt')}</th>
-                    <th onClick={() => handleSort('store')} style={{ cursor: 'pointer' }}>Store{renderSortArrow('store')}</th>
-                    <th>Notes</th>
+                    <th onClick={() => handleSort('set_number')} className="sortable">Set #</th>
+                    <th onClick={() => handleSort('set_name')} className="sortable">Name / Theme</th>
+                    <th onClick={() => handleSort('year_released')} className="sortable">Year</th>
+                    <th>Qty / Cond</th>
+                    <th>Cost</th>
+                    <th onClick={() => handleSort('retail_price')} className="sortable">MSRP</th>
+                    <th onClick={() => handleSort('part_out_value')} className="sortable">Part-Out</th>
+                    <th>Shelf</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {sortedSets.map((item) => {
-                    const imageUrl = formatImageUrl(item.image_url, item.set_number);
-                    const isUsed = item.condition && item.condition.toLowerCase() === 'used';
-                    const activeMarketPrice = isUsed ? (item.market_price_used || 0) : (item.market_price_new || 0);
+                  {filteredSets.map(item => {
                     const { hasBox, cleanNotes } = parseSetBoxInfo(item);
-                    const condBadge = hasBox === 'Yes'
-                      ? ' · 📦 Box'
-                      : hasBox === 'No'
-                      ? ' · 🚫 No Box'
-                      : '';
-                    const yearLabel = Number(item.year_released) > 0 ? ` · ${item.year_released}` : '';
+                    const imgUrl = formatImageUrl(item.image_url, item.set_number, false);
+                    const povSpread = (Number(item.part_out_value) || 0) - (Number(item.purchase_price) || 0);
                     return (
-                      <tr
-                        key={item.id}
-                        onClick={() => setDetailItem({ type: 'SET', data: item })}
-                        style={{ cursor: 'pointer' }}
-                      >
-                        <td className="img-cell">{imageUrl ? <img src={imageUrl} alt={item.set_name} className="set-thumbnail" onError={(e) => { e.target.onerror = null; e.target.src = 'https://cdn-icons-png.flaticon.com/512/808/808440.png'; }} /> : <div className="no-img">No Img</div>}</td>
-                        <td><strong>{item.set_number}</strong>{yearLabel}{item.theme ? ` · ${item.theme}` : ''}{item._pendingSync ? ' 🟡' : ''}</td>
-                        <td>{item.set_name}</td>
-                        <td>{item.quantity}</td>
-                        <td>{item.condition || 'N/A'}{condBadge}</td>
-                        <td>${(item.purchase_price || 0).toFixed(2)}</td>
-                        <td>${activeMarketPrice.toFixed(2)}</td>
-                        <td>{item.part_out_value > 0 ? `$${item.part_out_value.toFixed(2)}` : '-'}</td>
-                        <td>{item.new_shelf || '-'}</td>
-                        <td>{item.theme || '-'}</td>
-                        <td>{item.purchase_dt || '-'}</td>
-                        <td>{item.store || '-'}</td>
-                        <td>{cleanNotes || '-'}</td>
-                        <td className="actions-cell" onClick={(e) => e.stopPropagation()}>
-                          <button type="button" className="btn-icon" title="Quick Log Sale" onClick={() => handleQuickSellSet(item)}>💰</button>
-                          <button type="button" className="btn-icon" title="Edit" onClick={() => handleOpenModal(item)}>✏️</button>
-                          <button type="button" className="btn-icon text-danger" title="Delete" onClick={() => handleDeleteSet(item.id)}>🗑️</button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </>
-      )}
-
-      {/* TAB 2: MINIFIGURES */}
-      {activeTab === 'minifigs' && (
-        <>
-          <section className="stats-row">
-            <div className="stat-card"><h3>Total Minifigs</h3><p>{totalFigQty}</p></div>
-            <div className="stat-card"><h3>Total Cost</h3><p>${totalFigCost.toFixed(2)}</p></div>
-            <div className="stat-card"><h3>Market Value</h3><p>${totalFigMarketVal.toFixed(2)}</p></div>
-          </section>
-
-          <section className="controls-row">
-            <input type="text" placeholder="Search minifigs or themes..." value={minifigSearchQuery} onChange={(e) => setMinifigSearchQuery(e.target.value)} className="search-input" />
-            <div className="filter-group">
-              <label>Theme:</label>
-              <select value={filterFigTheme} onChange={(e) => setFilterFigTheme(e.target.value)}>
-                <option value="ALL">All Themes</option>
-                {availableFigThemes.map(t => (
-                  <option key={t} value={t}>{t}</option>
-                ))}
-              </select>
-            </div>
-            <div className="filter-group">
-              <label>Status:</label>
-              <select value={minifigStatusFilter} onChange={(e) => setMinifigStatusFilter(e.target.value)}>
-                <option value="ALL">All Statuses</option>
-                <option value="In Collection">In Collection</option>
-                <option value="For Sale">For Sale</option>
-                <option value="Draft / Unsorted">Draft / Unsorted</option>
-              </select>
-            </div>
-            {renderSortControl([
-              { value: 'date_added', label: 'Date Added' },
-              { value: 'fig_number', label: 'Fig #' },
-              { value: 'fig_name', label: 'Name' },
-              { value: 'theme', label: 'Theme' },
-              { value: 'market_price', label: 'Market Value' },
-              { value: 'purchase_price', label: 'Cost' },
-              { value: 'status', label: 'Status' },
-              { value: 'shelf_location', label: 'Shelf' },
-              { value: 'quantity', label: 'Qty' }
-            ])}
-            <div className="button-group">
-              <button className="btn btn-primary" onClick={() => setIsScanModalOpen(true)}>📷 Snap & Identify</button>
-              <button className="btn btn-success" onClick={() => handleOpenFigModal()}>+ Add Minifig</button>
-            </div>
-          </section>
-
-          {loadingMinifigs ? <div className="loading-spinner">Loading minifigures...</div> : (
-            <div className="table-responsive">
-              <table className="inventory-table">
-                <thead>
-                  <tr>
-                    <th>Image</th>
-                    <th onClick={() => handleSort('fig_number')} style={{ cursor: 'pointer' }}>Fig #{renderSortArrow('fig_number')}</th>
-                    <th onClick={() => handleSort('fig_name')} style={{ cursor: 'pointer' }}>Name{renderSortArrow('fig_name')}</th>
-                    <th onClick={() => handleSort('status')} style={{ cursor: 'pointer' }}>Status{renderSortArrow('status')}</th>
-                    <th onClick={() => handleSort('quantity')} style={{ cursor: 'pointer' }}>Qty{renderSortArrow('quantity')}</th>
-                    <th onClick={() => handleSort('condition')} style={{ cursor: 'pointer' }}>Cond.{renderSortArrow('condition')}</th>
-                    <th onClick={() => handleSort('purchase_price')} style={{ cursor: 'pointer' }}>Cost{renderSortArrow('purchase_price')}</th>
-                    <th onClick={() => handleSort('market_price')} style={{ cursor: 'pointer' }}>Market Value{renderSortArrow('market_price')}</th>
-                    <th onClick={() => handleSort('shelf_location')} style={{ cursor: 'pointer' }}>Shelf{renderSortArrow('shelf_location')}</th>
-                    <th onClick={() => handleSort('theme')} style={{ cursor: 'pointer' }}>Theme{renderSortArrow('theme')}</th>
-                    <th>Notes</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {sortedMinifigs.map((item) => {
-                    const imageUrl = formatImageUrl(item.image_url, item.fig_number, true);
-                    const isUsed = item.condition && item.condition.toLowerCase() === 'used';
-                    const activeMarketPrice = isUsed ? (item.market_price_used || 0) : (item.market_price_new || 0);
-                    const status = item.status || 'In Collection';
-                    const isForSale = status === 'For Sale';
-                    return (
-                      <tr
-                        key={item.id}
-                        onClick={() => setDetailItem({ type: 'MINIFIG', data: item })}
-                        style={{ cursor: 'pointer' }}
-                      >
-                        <td className="img-cell">{imageUrl ? <img src={imageUrl} alt={item.fig_name} className="set-thumbnail" onError={(e) => { e.target.onerror = null; e.target.src = 'https://cdn-icons-png.flaticon.com/512/808/808440.png'; }} /> : <div className="no-img">No Img</div>}</td>
-                        <td><strong>{item.fig_number}</strong>{item.theme ? ` · ${item.theme}` : ''}{item._pendingSync ? ' 🟡' : ''}</td>
-                        <td>{item.fig_name}</td>
+                      <tr key={item.id} className={item._pendingSync ? 'row-pending' : ''}>
                         <td>
-                          <span className={`status-badge ${isForSale ? 'badge-sale' : status === 'Draft / Unsorted' ? 'badge-draft' : 'badge-collection'}`}>
-                            {status}
-                          </span>
+                          <img
+                            src={imgUrl}
+                            alt={item.set_number}
+                            className="thumb-img"
+                            onClick={() => setZoomedImageUrl(imgUrl)}
+                            onError={(e) => { e.target.style.display = 'none'; }}
+                          />
                         </td>
-                        <td>{item.quantity}</td>
-                        <td>{item.condition || 'N/A'}</td>
-                        <td>${(item.purchase_price || 0).toFixed(2)}</td>
-                        <td>${activeMarketPrice.toFixed(2)}</td>
-                        <td>{item.shelf_location || '-'}</td>
-                        <td>{item.theme || '-'}</td>
-                        <td>{item.notes || '-'}</td>
-                        <td className="actions-cell" onClick={(e) => e.stopPropagation()}>
-                          {isForSale && (
-                            <button type="button" className="btn-icon" title="Quick Log Sale" onClick={() => handleQuickSellFig(item)}>💰</button>
+                        <td>
+                          <strong>{item.set_number}</strong>
+                          <div className="ext-links">
+                            <a href={getBrickLinkCatalogUrl(item.set_number, false)} target="_blank" rel="noreferrer">BL</a>
+                            {' · '}
+                            <a href={getBrickLinkPartOutUrl(item.set_number, item.condition)} target="_blank" rel="noreferrer">POV</a>
+                          </div>
+                        </td>
+                        <td>
+                          <div className="item-title-link" onClick={() => setDetailItem({ type: 'SET', data: item })}>
+                            {item.set_name}
+                          </div>
+                          <div className="sub-meta">
+                            {item.theme && <span className="tag">{item.theme}</span>}
+                            {item.polybag === 'Yes' && <span className="tag tag-poly">Polybag</span>}
+                            {hasBox === 'Yes' && <span className="tag tag-box">Box</span>}
+                            {cleanNotes && <span className="note-preview"> · {cleanNotes}</span>}
+                          </div>
+                        </td>
+                        <td>{item.year_released > 0 ? item.year_released : '—'}</td>
+                        <td>
+                          <strong>{item.quantity}x</strong> · {item.condition}
+                        </td>
+                        <td>${(Number(item.purchase_price) || 0).toFixed(2)}</td>
+                        <td>${(Number(item.retail_price) || 0).toFixed(2)}</td>
+                        <td>
+                          <strong>${(Number(item.part_out_value) || 0).toFixed(2)}</strong>
+                          {Number(item.part_out_value) > 0 && (
+                            <div className={`sub-meta ${povSpread >= 0 ? 'text-green' : 'text-red'}`}>
+                              {povSpread >= 0 ? '+' : ''}${povSpread.toFixed(2)}
+                            </div>
                           )}
-                          <button type="button" className="btn-icon" title="Edit" onClick={() => handleOpenFigModal(item)}>✏️</button>
-                          <button type="button" className="btn-icon text-danger" title="Delete" onClick={() => handleDeleteFig(item.id)}>🗑️</button>
+                        </td>
+                        <td>{item.new_shelf || '—'}</td>
+                        <td className="action-cell">
+                          <button className="btn-icon" title="Record Sale" onClick={() => openAddSaleModal(item, 'SET')}>💰</button>
+                          <button className="btn-icon" title="Edit" onClick={() => openEditSetModal(item)}>✏️</button>
+                          <button className="btn-icon" title="Delete" onClick={() => handleDeleteSet(item)}>🗑️</button>
                         </td>
                       </tr>
                     );
@@ -2435,172 +2048,89 @@ function App() {
               </table>
             </div>
           )}
-        </>
-      )}
-
-      {/* TAB 3: DASHBOARD / COLLECTION BREAKDOWN */}
-      {activeTab === 'dashboard' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', color: '#f8fafc' }}>
-          <section className="stats-row">
-            <div className="stat-card" style={{ color: '#f8fafc' }}>
-              <h3>Total Portfolio Value</h3>
-              <p>${portfolioMarket.toFixed(2)}</p>
-              <small style={{ color: '#cbd5e1' }}>{allSetsQty} sets · {allFigsQty} minifigs</small>
-            </div>
-            <div className="stat-card" style={{ color: '#f8fafc' }}>
-              <h3>Total Invested</h3>
-              <p>${portfolioCost.toFixed(2)}</p>
-              <small style={{ color: '#cbd5e1' }}>Sets: ${allSetsCost.toFixed(0)} · Figs: ${allFigsCost.toFixed(0)}</small>
-            </div>
-            <div className="stat-card" style={{ color: '#f8fafc' }}>
-              <h3>Unrealized Gain</h3>
-              <p className={unrealizedGain >= 0 ? 'text-success' : 'text-danger'}>
-                {unrealizedGain >= 0 ? '+' : ''}${unrealizedGain.toFixed(2)} ({portfolioROI}%)
-              </p>
-              <small style={{ color: '#cbd5e1' }}>Realized Sales Profit: ${allSalesProfit.toFixed(2)}</small>
-            </div>
-          </section>
-
-          <div className="stat-card" style={{ textAlign: 'left', color: '#f8fafc' }}>
-            <h3 style={{ marginBottom: '12px', color: '#f8fafc' }}>🏷️ Breakdown by Theme (Tap to Filter Sets)</h3>
-            {themeBreakdown.length === 0 ? (
-              <p style={{ fontSize: '0.9rem', color: '#cbd5e1' }}>No items in collection yet.</p>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                {themeBreakdown.map((row) => {
-                  const sharePct = portfolioMarket > 0 ? Math.min(100, (row.market / portfolioMarket) * 100) : 0;
-                  const gain = row.market - row.cost;
-                  return (
-                    <div
-                      key={row.theme}
-                      onClick={() => {
-                        if (row.setsQty > 0) {
-                          setFilterSetTheme(row.theme === 'Uncategorized' ? 'ALL' : row.theme);
-                          setActiveTab('sets');
-                        } else if (row.figsQty > 0) {
-                          setFilterFigTheme(row.theme === 'Uncategorized' ? 'ALL' : row.theme);
-                          setActiveTab('minifigs');
-                        }
-                      }}
-                      style={{
-                        padding: '10px 12px',
-                        borderRadius: '8px',
-                        backgroundColor: 'rgba(255,255,255,0.06)',
-                        border: '1px solid rgba(255,255,255,0.15)',
-                        color: '#f8fafc',
-                        cursor: 'pointer'
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                        <strong style={{ color: '#ffffff' }}>{row.theme}</strong>
-                        <strong style={{ color: '#60a5fa' }}>${row.market.toFixed(2)}</strong>
-                      </div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.82rem', color: '#cbd5e1', marginBottom: '6px' }}>
-                        <span>{row.setsQty} sets · {row.figsQty} minifigs</span>
-                        <span>
-                          Cost: ${row.cost.toFixed(2)} ({gain >= 0 ? '+' : ''}${gain.toFixed(0)})
-                        </span>
-                      </div>
-                      <div style={{ height: '6px', borderRadius: '4px', backgroundColor: 'rgba(255,255,255,0.15)', overflow: 'hidden' }}>
-                        <div style={{ width: `${sharePct}%`, height: '100%', backgroundColor: '#3b82f6' }} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="stat-card" style={{ textAlign: 'left', color: '#f8fafc' }}>
-            <h3 style={{ marginBottom: '12px', color: '#f8fafc' }}>🗄️ Breakdown by Shelf / Storage Location</h3>
-            {shelfBreakdown.length === 0 ? (
-              <p style={{ fontSize: '0.9rem', color: '#cbd5e1' }}>No shelf locations recorded yet.</p>
-            ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                {shelfBreakdown.map((row) => (
-                  <div
-                    key={row.shelf}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      padding: '8px 12px',
-                      borderRadius: '8px',
-                      backgroundColor: 'rgba(255,255,255,0.06)',
-                      border: '1px solid rgba(255,255,255,0.15)',
-                      color: '#f8fafc'
-                    }}
-                  >
-                    <div>
-                      <strong style={{ color: '#ffffff' }}>{row.shelf}</strong>
-                      <div style={{ fontSize: '0.82rem', color: '#cbd5e1' }}>{row.count} items</div>
-                    </div>
-                    <strong style={{ color: '#60a5fa' }}>${row.market.toFixed(2)}</strong>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
         </div>
       )}
 
-      {/* TAB 4: WISHLIST */}
-      {activeTab === 'wishlist' && (
-        <>
-          <section className="stats-row">
-            <div className="stat-card"><h3>Wishlist Items</h3><p>{filteredWishlist.length}</p></div>
-            <div className="stat-card"><h3>Total Target Cost</h3><p>${totalWishTarget.toFixed(2)}</p></div>
-          </section>
+      {/* TAB 2: MINIFIGS */}
+      {activeTab === 'minifigs' && (
+        <div className="tab-content">
+          <div className="toolbar">
+            <input
+              type="text"
+              className="search-input"
+              placeholder="Search fig #, name, theme, shelf..."
+              value={minifigSearchQuery}
+              onChange={(e) => setMinifigSearchQuery(e.target.value)}
+            />
+            <select className="filter-select" value={filterFigTheme} onChange={(e) => setFilterFigTheme(e.target.value)}>
+              <option value="ALL">All Themes</option>
+              {figThemes.map(t => <option key={t} value={t}>{t}</option>)}
+            </select>
+            <select className="filter-select" value={minifigStatusFilter} onChange={(e) => setMinifigStatusFilter(e.target.value)}>
+              <option value="ALL">All Statuses</option>
+              <option value="In Collection">In Collection</option>
+              <option value="For Sale">For Sale</option>
+              <option value="Listed">Listed</option>
+            </select>
+            <button className="btn btn-secondary" onClick={() => exportToCSV(filteredMinifigs, 'minifigs_inventory.csv')}>
+              📤 Export CSV
+            </button>
+            <button className="btn btn-primary" onClick={openAddFigModal}>+ Add Minifig</button>
+          </div>
 
-          <section className="controls-row">
-            <input type="text" placeholder="Search wishlist items..." value={wishlistSearchQuery} onChange={(e) => setWishlistSearchQuery(e.target.value)} className="search-input" />
-            {renderSortControl([
-              { value: 'date_added', label: 'Date Added' },
-              { value: 'item_number', label: 'Item #' },
-              { value: 'item_name', label: 'Name' },
-              { value: 'priority', label: 'Priority' },
-              { value: 'target_price', label: 'Target Price' },
-              { value: 'market_price_new', label: 'Market Price' }
-            ])}
-            <button className="btn btn-success" onClick={() => handleOpenWishModal()}>+ Add to Wishlist</button>
-          </section>
-
-          {loadingWishlist ? <div className="loading-spinner">Loading wishlist...</div> : (
+          {loadingMinifigs ? (
+            <p className="loading-text">Loading minifigures...</p>
+          ) : filteredMinifigs.length === 0 ? (
+            <p className="empty-text">No minifigures found.</p>
+          ) : (
             <div className="table-responsive">
-              <table className="inventory-table">
+              <table className="data-table">
                 <thead>
                   <tr>
                     <th>Image</th>
-                    <th onClick={() => handleSort('item_number')} style={{ cursor: 'pointer' }}>Item #{renderSortArrow('item_number')}</th>
-                    <th onClick={() => handleSort('item_name')} style={{ cursor: 'pointer' }}>Name{renderSortArrow('item_name')}</th>
-                    <th onClick={() => handleSort('item_type')} style={{ cursor: 'pointer' }}>Type{renderSortArrow('item_type')}</th>
-                    <th onClick={() => handleSort('priority')} style={{ cursor: 'pointer' }}>Priority{renderSortArrow('priority')}</th>
-                    <th onClick={() => handleSort('target_price')} style={{ cursor: 'pointer' }}>Target Price{renderSortArrow('target_price')}</th>
-                    <th onClick={() => handleSort('market_price_new')} style={{ cursor: 'pointer' }}>Market (New){renderSortArrow('market_price_new')}</th>
-                    <th>Notes</th>
+                    <th>Fig #</th>
+                    <th>Name / Theme</th>
+                    <th>Qty / Cond</th>
+                    <th>Cost</th>
+                    <th>Status</th>
+                    <th>Location</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {sortedWishlist.map((item) => {
-                    const imageUrl = formatImageUrl(item.image_url, item.item_number, item.item_type === 'MINIFIG');
+                  {filteredMinifigs.map(fig => {
+                    const imgUrl = formatImageUrl(fig.image_url, fig.fig_number, true);
                     return (
-                      <tr
-                        key={item.id}
-                        onClick={() => setDetailItem({ type: 'WISHLIST', data: item })}
-                        style={{ cursor: 'pointer' }}
-                      >
-                        <td className="img-cell">{imageUrl ? <img src={imageUrl} alt={item.item_name} className="set-thumbnail" onError={(e) => { e.target.onerror = null; e.target.src = 'https://cdn-icons-png.flaticon.com/512/808/808440.png'; }} /> : <div className="no-img">No Img</div>}</td>
-                        <td><strong>{item.item_number}</strong>{item._pendingSync ? ' 🟡' : ''}</td>
-                        <td>{item.item_name}</td>
-                        <td>{item.item_type}</td>
-                        <td>{item.priority}</td>
-                        <td>${(item.target_price || 0).toFixed(2)}</td>
-                        <td>${(item.market_price_new || 0).toFixed(2)}</td>
-                        <td>{item.notes || '-'}</td>
-                        <td className="actions-cell" onClick={(e) => e.stopPropagation()}>
-                          <button type="button" className="btn-icon" title="Edit" onClick={() => handleOpenWishModal(item)}>✏️</button>
-                          <button type="button" className="btn-icon text-danger" title="Delete" onClick={() => handleDeleteWish(item.id)}>🗑️</button>
+                      <tr key={fig.id} className={fig._pendingSync ? 'row-pending' : ''}>
+                        <td>
+                          <img
+                            src={imgUrl}
+                            alt={fig.fig_number}
+                            className="thumb-img"
+                            onClick={() => setZoomedImageUrl(imgUrl)}
+                            onError={(e) => { e.target.style.display = 'none'; }}
+                          />
+                        </td>
+                        <td>
+                          <strong>{fig.fig_number}</strong>
+                          <div className="ext-links">
+                            <a href={getBrickLinkCatalogUrl(fig.fig_number, true)} target="_blank" rel="noreferrer">BL</a>
+                          </div>
+                        </td>
+                        <td>
+                          <div className="item-title-link" onClick={() => setDetailItem({ type: 'MINIFIG', data: fig })}>
+                            {fig.fig_name}
+                          </div>
+                          {fig.theme && <span className="tag">{fig.theme}</span>}
+                        </td>
+                        <td><strong>{fig.quantity}x</strong> · {fig.condition}</td>
+                        <td>${(Number(fig.purchase_price) || 0).toFixed(2)}</td>
+                        <td><span className="tag">{fig.status || 'In Collection'}</span></td>
+                        <td>{fig.shelf_location || '—'}</td>
+                        <td className="action-cell">
+                          <button className="btn-icon" title="Record Sale" onClick={() => openAddSaleModal(fig, 'MINIFIG')}>💰</button>
+                          <button className="btn-icon" title="Edit" onClick={() => openEditFigModal(fig)}>✏️</button>
+                          <button className="btn-icon" title="Delete" onClick={() => handleDeleteFig(fig)}>🗑️</button>
                         </td>
                       </tr>
                     );
@@ -2609,1389 +2139,704 @@ function App() {
               </table>
             </div>
           )}
-        </>
+        </div>
       )}
 
-      {/* TAB 5: SALES LOG */}
-      {activeTab === 'sales' && (
-        <>
-          <section className="stats-row">
-            <div className="stat-card"><h3>Total Revenue</h3><p>${totalRevenue.toFixed(2)}</p></div>
-            <div className="stat-card"><h3>Net Profit</h3><p>${totalNetProfit.toFixed(2)}</p></div>
-            <div className="stat-card"><h3>Overall ROI</h3><p>{overallROI}%</p></div>
-          </section>
+      {/* TAB 3: WISHLIST */}
+      {activeTab === 'wishlist' && (
+        <div className="tab-content">
+          <div className="toolbar">
+            <input
+              type="text"
+              className="search-input"
+              placeholder="Search wishlist item #, name, notes..."
+              value={wishlistSearchQuery}
+              onChange={(e) => setWishlistSearchQuery(e.target.value)}
+            />
+            <button className="btn btn-secondary" onClick={() => exportToCSV(filteredWishlist, 'wishlist_export.csv')}>
+              📤 Export CSV
+            </button>
+            <button className="btn btn-primary" onClick={openAddWishModal}>+ Add Wishlist Item</button>
+          </div>
 
-          <section className="controls-row">
-            <input type="text" placeholder="Search sales log..." value={salesSearchQuery} onChange={(e) => setSalesSearchQuery(e.target.value)} className="search-input" />
-            {renderSortControl([
-              { value: 'sale_date', label: 'Sale Date' },
-              { value: 'date_added', label: 'Date Added' },
-              { value: 'item_name', label: 'Name' },
-              { value: 'sale_price', label: 'Sale Price' },
-              { value: 'net_profit', label: 'Net Profit' },
-              { value: 'platform', label: 'Platform' }
-            ])}
-            <button className="btn btn-success" onClick={() => handleOpenSaleModal()}>+ Log Sale</button>
-          </section>
-
-          {loadingSales ? <div className="loading-spinner">Loading sales log...</div> : (
+          {loadingWishlist ? (
+            <p className="loading-text">Loading wishlist...</p>
+          ) : filteredWishlist.length === 0 ? (
+            <p className="empty-text">Your wishlist is empty.</p>
+          ) : (
             <div className="table-responsive">
-              <table className="inventory-table">
+              <table className="data-table">
                 <thead>
                   <tr>
+                    <th>Image</th>
                     <th>Item #</th>
-                    <th onClick={() => handleSort('item_name')} style={{ cursor: 'pointer' }}>Name{renderSortArrow('item_name')}</th>
-                    <th onClick={() => handleSort('sale_date')} style={{ cursor: 'pointer' }}>Date{renderSortArrow('sale_date')}</th>
-                    <th onClick={() => handleSort('sale_price')} style={{ cursor: 'pointer' }}>Sale Price{renderSortArrow('sale_price')}</th>
-                    <th onClick={() => handleSort('cost_price')} style={{ cursor: 'pointer' }}>Cost{renderSortArrow('cost_price')}</th>
-                    <th onClick={() => handleSort('net_profit')} style={{ cursor: 'pointer' }}>Net Profit{renderSortArrow('net_profit')}</th>
-                    <th onClick={() => handleSort('platform')} style={{ cursor: 'pointer' }}>Platform{renderSortArrow('platform')}</th>
+                    <th>Name</th>
+                    <th>Type</th>
+                    <th>Target Price</th>
+                    <th>Priority</th>
                     <th>Notes</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {sortedSales.map((item) => (
-                    <tr key={item.id}>
-                      <td><strong>{item.item_number}</strong>{item._pendingSync ? ' 🟡' : ''}</td>
-                      <td>{item.item_name}</td>
-                      <td>{item.sale_date}</td>
-                      <td>${(item.sale_price || 0).toFixed(2)}</td>
-                      <td>${(item.cost_price || 0).toFixed(2)}</td>
-                      <td className={item.net_profit >= 0 ? 'text-success' : 'text-danger'}>
-                        ${(item.net_profit || 0).toFixed(2)}
-                      </td>
-                      <td>{item.platform}</td>
-                      <td>{item.notes || '-'}</td>
-                      <td className="actions-cell">
-                        <button type="button" className="btn-icon" onClick={() => handleOpenSaleModal(item)}>✏️</button>
-                        <button type="button" className="btn-icon text-danger" onClick={() => handleDeleteSale(item.id)}>🗑️</button>
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredWishlist.map(w => {
+                    const isFig = w.item_type === 'MINIFIG';
+                    const imgUrl = formatImageUrl(null, w.item_number, isFig);
+                    return (
+                      <tr key={w.id} className={w._pendingSync ? 'row-pending' : ''}>
+                        <td>
+                          <img
+                            src={imgUrl}
+                            alt={w.item_number}
+                            className="thumb-img"
+                            onClick={() => setZoomedImageUrl(imgUrl)}
+                            onError={(e) => { e.target.style.display = 'none'; }}
+                          />
+                        </td>
+                        <td>
+                          <strong>{w.item_number}</strong>
+                          <div className="ext-links">
+                            <a href={getBrickLinkCatalogUrl(w.item_number, isFig)} target="_blank" rel="noreferrer">BL</a>
+                          </div>
+                        </td>
+                        <td><strong>{w.item_name}</strong></td>
+                        <td><span className="tag">{w.item_type}</span></td>
+                        <td>${(Number(w.target_price) || 0).toFixed(2)}</td>
+                        <td><span className={`tag priority-${(w.priority || 'Medium').toLowerCase()}`}>{w.priority}</span></td>
+                        <td>{w.notes || '—'}</td>
+                        <td className="action-cell">
+                          <button className="btn-icon" title="Move to Inventory" onClick={() => handleMoveWishToInventory(w)}>📦</button>
+                          <button className="btn-icon" title="Edit" onClick={() => openEditWishModal(w)}>✏️</button>
+                          <button className="btn-icon" title="Delete" onClick={() => handleDeleteWish(w)}>🗑️</button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
           )}
-        </>
-      )}
-
-      {/* --- CSV IMPORT MODAL --- */}
-      {isImportModalOpen && (
-        <div className="modal-overlay" onClick={() => !isImportingCsv && setIsImportModalOpen(false)}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()} style={{ maxWidth: '540px' }}>
-            <h2>📤 Import from CSV</h2>
-            <p style={{ fontSize: '0.85rem', opacity: 0.85, marginTop: '4px', marginBottom: '12px' }}>
-              Upload a CSV exported from Google Sheets, Excel, or this app&apos;s <strong>📥 CSV</strong> button.
-            </p>
-
-            <div className="form-row">
-              <div className="form-group">
-                <label>Import Into Tab</label>
-                <select
-                  value={importTargetType}
-                  disabled={isImportingCsv}
-                  onChange={(e) => handleImportTargetChange(e.target.value)}
-                >
-                  <option value="SETS">📦 Sets Inventory</option>
-                  <option value="MINIFIGS">🦸 Minifigures</option>
-                  <option value="WISHLIST">⭐ Wishlist</option>
-                  <option value="SALES">💰 Sales Log</option>
-                </select>
-              </div>
-              <div className="form-group">
-                <label>If Item Already Exists</label>
-                <select
-                  value={importDuplicateMode}
-                  disabled={isImportingCsv}
-                  onChange={(e) => setImportDuplicateMode(e.target.value)}
-                >
-                  <option value="ADD_QTY">Add to Quantity</option>
-                  <option value="SKIP">Skip Duplicate</option>
-                  <option value="SEPARATE">Create Separate Row</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="form-group">
-              <input
-                type="file"
-                accept=".csv,text/csv"
-                ref={csvFileInputRef}
-                onChange={handleCsvFileSelected}
-                style={{ display: 'none' }}
-              />
-              <div
-                className="upload-box"
-                onClick={() => !isImportingCsv && csvFileInputRef.current && csvFileInputRef.current.click()}
-                style={{ padding: '16px', cursor: 'pointer' }}
-              >
-                <p style={{ margin: 0, fontWeight: 600 }}>
-                  {importFileName ? `📄 ${importFileName}` : 'Tap here to choose a .CSV file'}
-                </p>
-                <small style={{ opacity: 0.8 }}>
-                  Accepts set_number / fig_number / item_number, name, theme, year_released, quantity, condition, has_box, purchase_price, part_out_value, shelf, store, notes
-                </small>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                onClick={handleDownloadSampleCsv}
-              >
-                ⬇️ Download Sample CSV Template
-              </button>
-              {importFileName && (
-                <span style={{ fontSize: '0.82rem', fontWeight: 600 }}>
-                  ✅ {importParsedRows.length} valid row(s)
-                  {importSkippedCount > 0 ? ` · ⚠️ ${importSkippedCount} skipped` : ''}
-                </span>
-              )}
-            </div>
-
-            {importParsedRows.length > 0 && (
-              <div
-                style={{
-                  maxHeight: '160px',
-                  overflowY: 'auto',
-                  border: '1px solid rgba(148,163,184,0.3)',
-                  borderRadius: '8px',
-                  padding: '8px',
-                  marginBottom: '14px',
-                  fontSize: '0.8rem'
-                }}
-              >
-                <div style={{ fontWeight: 700, marginBottom: '6px', opacity: 0.85 }}>
-                  Preview (first {Math.min(5, importParsedRows.length)} of {importParsedRows.length}):
-                </div>
-                {importParsedRows.slice(0, 5).map((r, i) => (
-                  <div
-                    key={i}
-                    style={{
-                      padding: '4px 0',
-                      borderBottom: i < Math.min(4, importParsedRows.length - 1) ? '1px solid rgba(148,163,184,0.2)' : 'none'
-                    }}
-                  >
-                    <strong>{r.set_number || r.fig_number || r.item_number}</strong> —{' '}
-                    {r.set_name || r.fig_name || r.item_name}
-                    {r.year_released ? ` (${r.year_released})` : ''}
-                    {r.quantity ? ` (Qty: ${r.quantity}, ${r.condition || 'New'}${r.has_box ? `, Box: ${r.has_box}` : ''})` : ''}
-                    {r.purchase_price ? ` · $${r.purchase_price.toFixed(2)}` : ''}
-                    {r.part_out_value ? ` · POV: $${r.part_out_value.toFixed(2)}` : ''}
-                    {r.sale_price ? ` · Sold: $${r.sale_price.toFixed(2)}` : ''}
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="modal-actions">
-              <button
-                type="button"
-                className="btn btn-secondary"
-                disabled={isImportingCsv}
-                onClick={() => setIsImportModalOpen(false)}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn btn-success"
-                disabled={!importParsedRows.length || isImportingCsv}
-                onClick={handleConfirmCsvImport}
-              >
-                {isImportingCsv ? 'Importing...' : `Import ${importParsedRows.length || ''} Item(s)`}
-              </button>
-            </div>
-          </div>
         </div>
       )}
 
-      {/* --- SLIDE-UP DETAIL SHEET MODAL (SETS, MINIFIGS & WISHLIST) --- */}
-      {detailItem && (() => {
-        const isWishlist = detailItem.type === 'WISHLIST';
-        const isSet = detailItem.type === 'SET';
-        const item = detailItem.data;
-
-        if (isWishlist) {
-          const isMinifig = item.item_type === 'MINIFIG';
-          const imageUrl = formatImageUrl(item.image_url, item.item_number, isMinifig);
-          const blUrl = getBrickLinkCatalogUrl(item.item_number, isMinifig);
-          return (
-            <div
-              className="modal-overlay"
-              onClick={() => setDetailItem(null)}
-              style={{ alignItems: 'flex-end', padding: 0 }}
-            >
-              <div
-                className="modal-content"
-                onClick={(e) => e.stopPropagation()}
-                style={{
-                  width: '100%',
-                  maxWidth: '560px',
-                  margin: '0 auto',
-                  borderRadius: '18px 18px 0 0',
-                  maxHeight: '88vh',
-                  overflowY: 'auto',
-                  padding: '18px 20px 26px',
-                  backgroundColor: '#1e293b',
-                  color: '#f8fafc',
-                  borderTop: '1px solid rgba(255,255,255,0.18)'
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                  <span style={{ fontSize: '0.78rem', fontWeight: 700, letterSpacing: '0.05em', color: '#94a3b8' }}>
-                    ⭐ WISHLIST DETAILS
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setDetailItem(null)}
-                    style={{
-                      background: 'rgba(255,255,255,0.1)',
-                      border: 'none',
-                      color: '#f8fafc',
-                      borderRadius: '50%',
-                      width: '30px',
-                      height: '30px',
-                      fontSize: '1rem',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    ✕
-                  </button>
-                </div>
-
-                <div style={{ display: 'flex', gap: '16px', alignItems: 'center', marginBottom: '16px' }}>
-                  <div
-                    onClick={() => imageUrl && setZoomedImageUrl(imageUrl)}
-                    style={{
-                      width: '112px',
-                      height: '112px',
-                      borderRadius: '12px',
-                      backgroundColor: '#ffffff',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      overflow: 'hidden',
-                      flexShrink: 0,
-                      cursor: imageUrl ? 'zoom-in' : 'default',
-                      border: '1px solid rgba(255,255,255,0.2)'
-                    }}
-                  >
-                    {imageUrl ? (
-                      <img
-                        src={imageUrl}
-                        alt={item.item_name}
-                        style={{ width: '100%', height: '100%', objectFit: 'contain', padding: '6px' }}
-                        onError={(e) => { e.target.onerror = null; e.target.src = 'https://cdn-icons-png.flaticon.com/512/808/808440.png'; }}
-                      />
-                    ) : (
-                      <span style={{ color: '#64748b', fontSize: '0.8rem' }}>No Image</span>
-                    )}
-                  </div>
-
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: '0.85rem', fontWeight: 700, color: '#60a5fa', marginBottom: '2px' }}>
-                      #{item.item_number} · {item.item_type}
-                    </div>
-                    <h2 style={{ margin: '0 0 8px 0', fontSize: '1.15rem', lineHeight: 1.3, color: '#ffffff' }}>
-                      {item.item_name}
-                    </h2>
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                      <span style={{ fontSize: '0.75rem', padding: '3px 8px', borderRadius: '999px', backgroundColor: 'rgba(59,130,246,0.25)', color: '#93c5fd' }}>
-                        Priority: {item.priority || 'Medium'}
-                      </span>
-                      {item._pendingSync && (
-                        <span style={{ fontSize: '0.75rem', padding: '3px 8px', borderRadius: '999px', backgroundColor: 'rgba(245,158,11,0.25)', color: '#fcd34d' }}>
-                          🟡 Pending Sync
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '1fr 1fr',
-                    gap: '8px',
-                    padding: '12px',
-                    borderRadius: '12px',
-                    backgroundColor: 'rgba(15,23,42,0.65)',
-                    border: '1px solid rgba(255,255,255,0.12)',
-                    marginBottom: '14px',
-                    textAlign: 'center'
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Target Price</div>
-                    <div style={{ fontSize: '1.05rem', fontWeight: 700, color: '#f8fafc', marginTop: '2px' }}>
-                      ${(item.target_price || 0).toFixed(2)}
-                    </div>
-                  </div>
-                  <div>
-                    <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Market (New)</div>
-                    <div style={{ fontSize: '1.05rem', fontWeight: 700, color: '#60a5fa', marginTop: '2px' }}>
-                      ${(item.market_price_new || 0).toFixed(2)}
-                    </div>
-                  </div>
-                </div>
-
-                {item.notes && (
-                  <div style={{ padding: '10px 12px', borderRadius: '8px', backgroundColor: 'rgba(255,255,255,0.05)', marginBottom: '16px' }}>
-                    <div style={{ fontSize: '0.72rem', color: '#94a3b8', marginBottom: '4px' }}>Notes</div>
-                    <div style={{ fontSize: '0.88rem', color: '#e2e8f0', whiteSpace: 'pre-wrap' }}>{item.notes}</div>
-                  </div>
-                )}
-
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                  <a
-                    href={blUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="btn btn-secondary"
-                    style={{ flex: 1, textAlign: 'center', textDecoration: 'none', minWidth: '110px' }}
-                  >
-                    🔗 BrickLink
-                  </a>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    style={{ flex: 1, minWidth: '100px' }}
-                    onClick={() => {
-                      const target = item;
-                      setDetailItem(null);
-                      handleOpenWishModal(target);
-                    }}
-                  >
-                    ✏️ Edit
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-danger"
-                    style={{ flex: 1, minWidth: '100px', backgroundColor: '#dc2626', color: '#fff' }}
-                    onClick={() => handleDeleteWish(item.id)}
-                  >
-                    🗑️ Delete
-                  </button>
-                </div>
-              </div>
-            </div>
-          );
-        }
-
-        const itemNum = isSet ? item.set_number : item.fig_number;
-        const itemName = isSet ? item.set_name : item.fig_name;
-        const shelf = isSet ? item.new_shelf : item.shelf_location;
-        const parsedBox = isSet ? parseSetBoxInfo(item) : { hasBox: '', cleanNotes: item.notes };
-        const notes = parsedBox.cleanNotes;
-        const hasBox = parsedBox.hasBox;
-        const imageUrl = formatImageUrl(item.image_url, itemNum, !isSet);
-        const blUrl = getBrickLinkCatalogUrl(itemNum, !isSet);
-        const qty = item.quantity || 1;
-        const unitCost = item.purchase_price || 0;
-        const currentCondition = item.condition || 'New';
-        const isUsed = currentCondition.toLowerCase() === 'used';
-        const unitMarket = isUsed ? (item.market_price_used || 0) : (item.market_price_new || 0);
-        const totalPosCost = unitCost * qty;
-        const totalPosMarket = unitMarket * qty;
-        const gain = totalPosMarket - totalPosCost;
-        const roiPct = totalPosCost > 0 ? ((gain / totalPosCost) * 100).toFixed(1) : null;
-        const yearReleased = isSet && Number(item.year_released) > 0 ? item.year_released : null;
-        const pov = isSet ? (item.part_out_value || 0) : 0;
-        const povRatio = pov > 0 && unitMarket > 0 ? (pov / unitMarket).toFixed(2) : null;
-
-        return (
-          <div
-            className="modal-overlay"
-            onClick={() => setDetailItem(null)}
-            style={{ alignItems: 'flex-end', padding: 0 }}
-          >
-            <div
-              className="modal-content"
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                width: '100%',
-                maxWidth: '560px',
-                margin: '0 auto',
-                borderRadius: '18px 18px 0 0',
-                maxHeight: '88vh',
-                overflowY: 'auto',
-                padding: '18px 20px 26px',
-                backgroundColor: '#1e293b',
-                color: '#f8fafc',
-                borderTop: '1px solid rgba(255,255,255,0.18)'
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
-                <span style={{ fontSize: '0.78rem', fontWeight: 700, letterSpacing: '0.05em', color: '#94a3b8' }}>
-                  {isSet ? '📦 SET DETAILS' : '🦸 MINIFIGURE DETAILS'}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setDetailItem(null)}
-                  style={{
-                    background: 'rgba(255,255,255,0.1)',
-                    border: 'none',
-                    color: '#f8fafc',
-                    borderRadius: '50%',
-                    width: '30px',
-                    height: '30px',
-                    fontSize: '1rem',
-                    cursor: 'pointer'
-                  }}
-                >
-                  ✕
-                </button>
-              </div>
-
-              <div style={{ display: 'flex', gap: '16px', alignItems: 'center', marginBottom: '16px' }}>
-                <div
-                  onClick={() => imageUrl && setZoomedImageUrl(imageUrl)}
-                  style={{
-                    width: '112px',
-                    height: '112px',
-                    borderRadius: '12px',
-                    backgroundColor: '#ffffff',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    overflow: 'hidden',
-                    flexShrink: 0,
-                    cursor: imageUrl ? 'zoom-in' : 'default',
-                    position: 'relative',
-                    border: '1px solid rgba(255,255,255,0.2)'
-                  }}
-                >
-                  {imageUrl ? (
-                    <>
-                      <img
-                        src={imageUrl}
-                        alt={itemName}
-                        style={{ width: '100%', height: '100%', objectFit: 'contain', padding: '6px' }}
-                        onError={(e) => { e.target.onerror = null; e.target.src = 'https://cdn-icons-png.flaticon.com/512/808/808440.png'; }}
-                      />
-                      <span
-                        style={{
-                          position: 'absolute',
-                          bottom: '4px',
-                          right: '4px',
-                          background: 'rgba(15,23,42,0.8)',
-                          color: '#fff',
-                          fontSize: '0.68rem',
-                          padding: '2px 5px',
-                          borderRadius: '4px'
-                        }}
-                      >
-                        🔍
-                      </span>
-                    </>
-                  ) : (
-                    <span style={{ color: '#64748b', fontSize: '0.8rem' }}>No Image</span>
-                  )}
-                </div>
-
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: '0.85rem', fontWeight: 700, color: '#60a5fa', marginBottom: '2px' }}>
-                    #{itemNum}{yearReleased ? ` · ${yearReleased}` : ''}{item.theme ? ` · ${item.theme}` : ''}
-                  </div>
-                  <h2 style={{ margin: '0 0 8px 0', fontSize: '1.15rem', lineHeight: 1.3, color: '#ffffff' }}>
-                    {itemName}
-                  </h2>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-                    <span style={{ fontSize: '0.75rem', padding: '3px 8px', borderRadius: '999px', backgroundColor: 'rgba(255,255,255,0.1)', color: '#e2e8f0' }}>
-                      Qty: {qty}
-                    </span>
-                    <span
-                      style={{
-                        fontSize: '0.75rem',
-                        padding: '3px 8px',
-                        borderRadius: '999px',
-                        backgroundColor: isUsed ? 'rgba(245,158,11,0.22)' : 'rgba(59,130,246,0.25)',
-                        color: isUsed ? '#fcd34d' : '#93c5fd'
-                      }}
-                    >
-                      {currentCondition}
-                    </span>
-                    {yearReleased && (
-                      <span style={{ fontSize: '0.75rem', padding: '3px 8px', borderRadius: '999px', backgroundColor: 'rgba(255,255,255,0.1)', color: '#e2e8f0' }}>
-                        📅 {yearReleased}
-                      </span>
-                    )}
-                    {isSet && hasBox && (
-                      <span
-                        style={{
-                          fontSize: '0.75rem',
-                          padding: '3px 8px',
-                          borderRadius: '999px',
-                          backgroundColor: hasBox === 'Yes' ? 'rgba(34,197,94,0.22)' : 'rgba(245,158,11,0.22)',
-                          color: hasBox === 'Yes' ? '#86efac' : '#fcd34d'
-                        }}
-                      >
-                        {hasBox === 'Yes' ? '📦 With Box' : '🚫 No Box'}
-                      </span>
-                    )}
-                    {!isSet && (
-                      <span style={{ fontSize: '0.75rem', padding: '3px 8px', borderRadius: '999px', backgroundColor: 'rgba(59,130,246,0.25)', color: '#93c5fd' }}>
-                        {item.status || 'In Collection'}
-                      </span>
-                    )}
-                    {isSet && item.polybag?.toLowerCase() === 'yes' && (
-                      <span style={{ fontSize: '0.75rem', padding: '3px 8px', borderRadius: '999px', backgroundColor: 'rgba(168,85,247,0.25)', color: '#d8b4fe' }}>
-                        Polybag
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* --- ONE-TAP CONDITION TOGGLE (NEW / USED) --- */}
-              <div
-                style={{
-                  padding: '10px 12px',
-                  borderRadius: '10px',
-                  backgroundColor: 'rgba(255,255,255,0.06)',
-                  border: '1px solid rgba(255,255,255,0.14)',
-                  marginBottom: isSet ? '10px' : '14px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '10px',
-                  flexWrap: 'wrap'
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 600 }}>Condition</div>
-                  <div style={{ fontSize: '0.85rem', color: '#f8fafc', fontWeight: 600 }}>
-                    {isUsed ? 'Used (Opened / Built)' : 'New (Sealed)'}
-                  </div>
-                </div>
-                <div style={{ display: 'flex', gap: '6px' }}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!isUsed) return;
-                      if (isSet) {
-                        handleQuickUpdateSetFields(item, { condition: 'New' }, 'Condition: New');
-                      } else {
-                        handleQuickUpdateFigCondition(item, 'New');
-                      }
-                    }}
-                    style={{
-                      padding: '6px 12px',
-                      borderRadius: '8px',
-                      border: !isUsed ? '1px solid #3b82f6' : '1px solid rgba(255,255,255,0.2)',
-                      backgroundColor: !isUsed ? 'rgba(59,130,246,0.28)' : 'rgba(15,23,42,0.5)',
-                      color: !isUsed ? '#93c5fd' : '#e2e8f0',
-                      fontWeight: 700,
-                      fontSize: '0.8rem',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    ✨ New
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (isUsed) return;
-                      if (isSet) {
-                        handleQuickUpdateSetFields(
-                          item,
-                          { condition: 'Used', has_box: hasBox || 'Yes' },
-                          'Condition: Used'
-                        );
-                      } else {
-                        handleQuickUpdateFigCondition(item, 'Used');
-                      }
-                    }}
-                    style={{
-                      padding: '6px 12px',
-                      borderRadius: '8px',
-                      border: isUsed ? '1px solid #f59e0b' : '1px solid rgba(255,255,255,0.2)',
-                      backgroundColor: isUsed ? 'rgba(245,158,11,0.28)' : 'rgba(15,23,42,0.5)',
-                      color: isUsed ? '#fcd34d' : '#e2e8f0',
-                      fontWeight: 700,
-                      fontSize: '0.8rem',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    🧱 Used
-                  </button>
-                </div>
-              </div>
-
-              {/* --- ONE-TAP ORIGINAL BOX TOGGLE FOR SETS --- */}
-              {isSet && (
-                <div
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: '10px',
-                    backgroundColor: 'rgba(255,255,255,0.06)',
-                    border: '1px solid rgba(255,255,255,0.14)',
-                    marginBottom: '14px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '10px',
-                    flexWrap: 'wrap'
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: '0.75rem', color: '#94a3b8', fontWeight: 600 }}>Original Box</div>
-                    <div style={{ fontSize: '0.85rem', color: '#f8fafc', fontWeight: 600 }}>
-                      {hasBox === 'Yes'
-                        ? 'Yes — Box Included'
-                        : hasBox === 'No'
-                        ? 'No — Loose / No Box'
-                        : currentCondition === 'New'
-                        ? 'Yes (Sealed Default)'
-                        : 'Not Set Yet'}
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: '6px' }}>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleQuickUpdateSetFields(
-                          item,
-                          { has_box: hasBox === 'Yes' ? '' : 'Yes' },
-                          `Box: ${hasBox === 'Yes' ? 'Cleared' : 'Yes'}`
-                        )
-                      }
-                      style={{
-                        padding: '6px 12px',
-                        borderRadius: '8px',
-                        border: hasBox === 'Yes' ? '1px solid #22c55e' : '1px solid rgba(255,255,255,0.2)',
-                        backgroundColor: hasBox === 'Yes' ? 'rgba(34,197,94,0.28)' : 'rgba(15,23,42,0.5)',
-                        color: hasBox === 'Yes' ? '#86efac' : '#e2e8f0',
-                        fontWeight: 700,
-                        fontSize: '0.8rem',
-                        cursor: 'pointer'
-                      }}
-                    >
-                      📦 Yes
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleQuickUpdateSetFields(
-                          item,
-                          { has_box: hasBox === 'No' ? '' : 'No' },
-                          `Box: ${hasBox === 'No' ? 'Cleared' : 'No'}`
-                        )
-                      }
-                      style={{
-                        padding: '6px 12px',
-                        borderRadius: '8px',
-                        border: hasBox === 'No' ? '1px solid #f59e0b' : '1px solid rgba(255,255,255,0.2)',
-                        backgroundColor: hasBox === 'No' ? 'rgba(245,158,11,0.28)' : 'rgba(15,23,42,0.5)',
-                        color: hasBox === 'No' ? '#fcd34d' : '#e2e8f0',
-                        fontWeight: 700,
-                        fontSize: '0.8rem',
-                        cursor: 'pointer'
-                      }}
-                    >
-                      🚫 No
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(3, 1fr)',
-                  gap: '8px',
-                  padding: '12px',
-                  borderRadius: '12px',
-                  backgroundColor: 'rgba(15,23,42,0.65)',
-                  border: '1px solid rgba(255,255,255,0.12)',
-                  marginBottom: '10px',
-                  textAlign: 'center'
-                }}
-              >
-                <div>
-                  <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Cost ({qty > 1 ? `×${qty}` : 'Each'})</div>
-                  <div style={{ fontSize: '1rem', fontWeight: 700, color: '#f8fafc', marginTop: '2px' }}>
-                    ${totalPosCost.toFixed(2)}
-                  </div>
-                  {qty > 1 && <div style={{ fontSize: '0.7rem', color: '#94a3b8' }}>${unitCost.toFixed(2)} ea</div>}
-                </div>
-                <div>
-                  <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Market ({currentCondition})</div>
-                  <div style={{ fontSize: '1rem', fontWeight: 700, color: '#60a5fa', marginTop: '2px' }}>
-                    ${totalPosMarket.toFixed(2)}
-                  </div>
-                  {qty > 1 && <div style={{ fontSize: '0.7rem', color: '#94a3b8' }}>${unitMarket.toFixed(2)} ea</div>}
-                </div>
-                <div>
-                  <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Gain / ROI</div>
-                  <div style={{ fontSize: '1rem', fontWeight: 700, color: gain >= 0 ? '#4ade80' : '#f87171', marginTop: '2px' }}>
-                    {gain >= 0 ? '+' : ''}${gain.toFixed(2)}
-                  </div>
-                  <div style={{ fontSize: '0.7rem', color: gain >= 0 ? '#4ade80' : '#f87171' }}>
-                    {roiPct !== null ? `${gain >= 0 ? '+' : ''}${roiPct}%` : 'N/A'}
-                  </div>
-                </div>
-              </div>
-
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  padding: '8px 12px',
-                  borderRadius: '8px',
-                  backgroundColor: 'rgba(255,255,255,0.05)',
-                  fontSize: '0.82rem',
-                  color: '#cbd5e1',
-                  marginBottom: isSet ? '10px' : '14px'
-                }}
-              >
-                <span>BL 6-Mo Avg New: <strong style={{ color: '#fff' }}>${(item.market_price_new || 0).toFixed(2)}</strong></span>
-                <span>6-Mo Avg Used: <strong style={{ color: '#fff' }}>${(item.market_price_used || 0).toFixed(2)}</strong></span>
-              </div>
-
-              {/* --- PART-OUT VALUE ROW FOR SETS --- */}
-              {isSet && (
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    padding: '10px 12px',
-                    borderRadius: '8px',
-                    backgroundColor: 'rgba(16,185,129,0.12)',
-                    border: '1px solid rgba(16,185,129,0.35)',
-                    fontSize: '0.84rem',
-                    color: '#e2e8f0',
-                    marginBottom: '14px',
-                    gap: '8px',
-                    flexWrap: 'wrap'
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: '0.72rem', color: '#6ee7b7', fontWeight: 600 }}>
-                      🧩 BrickLink Part-Out Value
-                    </div>
-                    <div style={{ fontSize: '1rem', fontWeight: 700, color: '#ffffff', marginTop: '2px' }}>
-                      {pov > 0 ? `$${pov.toFixed(2)}` : 'Not set yet'}
-                      {povRatio && (
-                        <span style={{ fontSize: '0.78rem', fontWeight: 600, color: '#6ee7b7', marginLeft: '8px' }}>
-                          ({povRatio}x {currentCondition})
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      className="btn btn-success btn-sm"
-                      style={{ whiteSpace: 'nowrap' }}
-                      disabled={!isOnline}
-                      onClick={async () => {
-                        if (!navigator.onLine) return;
-                        setSyncStatus(`🧩 Fetching Part-Out Value for ${itemNum}...`);
-                        try {
-                          const res = await fetch(
-                            `${API_BASE}/lookup/SET/${encodeURIComponent(itemNum)}?part_out=true&condition=${encodeURIComponent(currentCondition)}`
-                          );
-                          if (res.ok) {
-                            const info = await res.json();
-                            const fetchedPov = parseFloat(info.part_out_value);
-                            if (Number.isFinite(fetchedPov) && fetchedPov > 0) {
-                              const updatedItem = { ...item, part_out_value: fetchedPov };
-                              const updatedSets = sets.map(s => s.id === item.id ? updatedItem : s);
-                              setSets(updatedSets);
-                              writeCache(CACHE_KEYS.sets, updatedSets);
-                              setDetailItem({ type: 'SET', data: updatedItem });
-                              if (item.id > 0) {
-                                await fetch(`${API_BASE}/sets/${item.id}`, {
-                                  method: 'PUT',
-                                  headers: { 'Content-Type': 'application/json' },
-                                  body: JSON.stringify({
-                                    set_number: updatedItem.set_number,
-                                    set_name: updatedItem.set_name,
-                                    theme: updatedItem.theme || null,
-                                    year_released: updatedItem.year_released > 0 ? updatedItem.year_released : null,
-                                    quantity: updatedItem.quantity || 1,
-                                    condition: updatedItem.condition || 'New',
-                                    purchase_price: updatedItem.purchase_price || 0.0,
-                                    part_out_value: fetchedPov,
-                                    purchase_dt: updatedItem.purchase_dt || null,
-                                    new_shelf: updatedItem.new_shelf || null,
-                                    item_notes: updatedItem.item_notes || null,
-                                    store: updatedItem.store || null,
-                                    polybag: updatedItem.polybag || 'No'
-                                  })
-                                });
-                                fetchSets();
-                              }
-                              setSyncStatus(`✅ Updated Part-Out Value for ${itemNum}: $${fetchedPov.toFixed(2)}`);
-                            } else {
-                              setSyncStatus(`⚠️ BrickLink returned $0.00 Part-Out Value for ${itemNum}.`);
-                            }
-                          }
-                        } catch (err) {
-                          setSyncStatus(`⚠️ Error fetching Part-Out Value for ${itemNum}.`);
-                        }
-                      }}
-                    >
-                      ⚡ Auto-Fetch
-                    </button>
-                    <a
-                      href={getBrickLinkPartOutUrl(itemNum, currentCondition)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="btn btn-secondary btn-sm"
-                      style={{ textDecoration: 'none', whiteSpace: 'nowrap' }}
-                    >
-                      📊 BL Part-Out
-                    </a>
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      style={{ whiteSpace: 'nowrap' }}
-                      onClick={() => {
-                        const target = item;
-                        setDetailItem(null);
-                        handleOpenModal(target);
-                      }}
-                    >
-                      ✏️ Edit
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', fontSize: '0.85rem', marginBottom: '14px' }}>
-                <div style={{ padding: '8px 10px', borderRadius: '8px', backgroundColor: 'rgba(255,255,255,0.05)' }}>
-                  <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Shelf / Storage</div>
-                  <div style={{ fontWeight: 600, color: '#fff', marginTop: '2px' }}>{shelf || 'Unassigned'}</div>
-                </div>
-                {isSet ? (
-                  <div style={{ padding: '8px 10px', borderRadius: '8px', backgroundColor: 'rgba(255,255,255,0.05)' }}>
-                    <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Store / Source</div>
-                    <div style={{ fontWeight: 600, color: '#fff', marginTop: '2px' }}>{item.store || '—'}</div>
-                  </div>
-                ) : (
-                  <div style={{ padding: '8px 10px', borderRadius: '8px', backgroundColor: 'rgba(255,255,255,0.05)' }}>
-                    <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Theme</div>
-                    <div style={{ fontWeight: 600, color: '#fff', marginTop: '2px' }}>{item.theme || '—'}</div>
-                  </div>
-                )}
-                {isSet && (
-                  <div style={{ padding: '8px 10px', borderRadius: '8px', backgroundColor: 'rgba(255,255,255,0.05)' }}>
-                    <div style={{ fontSize: '0.72rem', color: '#94a3b8' }}>Purchase Date</div>
-                    <div style={{ fontWeight: 600, color: '#fff', marginTop: '2px' }}>{item.purchase_dt || '—'}</div>
-                  </div>
-                )}
-              </div>
-
-              {notes && (
-                <div style={{ padding: '10px 12px', borderRadius: '8px', backgroundColor: 'rgba(255,255,255,0.05)', marginBottom: '16px' }}>
-                  <div style={{ fontSize: '0.72rem', color: '#94a3b8', marginBottom: '4px' }}>Notes</div>
-                  <div style={{ fontSize: '0.88rem', color: '#e2e8f0', whiteSpace: 'pre-wrap' }}>{notes}</div>
-                </div>
-              )}
-
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-                <a
-                  href={blUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="btn btn-secondary"
-                  style={{ flex: 1, textAlign: 'center', textDecoration: 'none', minWidth: '130px' }}
-                >
-                  🔗 BrickLink
-                </a>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  style={{ flex: 1, minWidth: '100px' }}
-                  onClick={() => {
-                    const target = item;
-                    setDetailItem(null);
-                    if (isSet) handleOpenModal(target);
-                    else handleOpenFigModal(target);
-                  }}
-                >
-                  ✏️ Edit
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-success"
-                  style={{ flex: 1, minWidth: '100px' }}
-                  onClick={() => {
-                    const target = item;
-                    setDetailItem(null);
-                    if (isSet) handleQuickSellSet(target);
-                    else handleQuickSellFig(target);
-                  }}
-                >
-                  💰 Sell
-                </button>
-              </div>
-            </div>
+      {/* TAB 4: SALES LEDGER */}
+      {activeTab === 'sales' && (
+        <div className="tab-content">
+          <div className="toolbar">
+            <input
+              type="text"
+              className="search-input"
+              placeholder="Search sold item #, name, platform..."
+              value={salesSearchQuery}
+              onChange={(e) => setSalesSearchQuery(e.target.value)}
+            />
+            <button className="btn btn-secondary" onClick={() => exportToCSV(filteredSales, 'sales_ledger.csv')}>
+              📤 Export CSV
+            </button>
+            <button className="btn btn-primary" onClick={() => openAddSaleModal(null)}>+ Record Sale</button>
           </div>
-        );
-      })()}
 
-      {/* --- FULL-SCREEN IMAGE ZOOM LIGHTBOX --- */}
-      {zoomedImageUrl && (
-        <div
-          className="modal-overlay"
-          onClick={() => setZoomedImageUrl(null)}
-          style={{
-            backgroundColor: 'rgba(0, 0, 0, 0.92)',
-            zIndex: 2000,
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '20px',
-            cursor: 'zoom-out'
-          }}
-        >
-          <img
-            src={zoomedImageUrl}
-            alt="Zoomed LEGO item"
-            style={{
-              maxWidth: '95vw',
-              maxHeight: '80vh',
-              objectFit: 'contain',
-              borderRadius: '12px',
-              backgroundColor: '#ffffff',
-              padding: '12px'
-            }}
-          />
-          <div style={{ color: '#cbd5e1', fontSize: '0.85rem', marginTop: '12px' }}>
-            Tap anywhere to close
-          </div>
+          {loadingSales ? (
+            <p className="loading-text">Loading sales...</p>
+          ) : filteredSales.length === 0 ? (
+            <p className="empty-text">No sales recorded yet.</p>
+          ) : (
+            <div className="table-responsive">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Item #</th>
+                    <th>Name</th>
+                    <th>Platform</th>
+                    <th>Sold Price</th>
+                    <th>Cost + Fees/Ship</th>
+                    <th>Net Profit</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredSales.map(sale => {
+                    const totalDeductions = (Number(sale.cost_price) || 0) + (Number(sale.platform_fees) || 0) + (Number(sale.shipping_cost) || 0);
+                    const net = (Number(sale.sale_price) || 0) - totalDeductions;
+                    return (
+                      <tr key={sale.id} className={sale._pendingSync ? 'row-pending' : ''}>
+                        <td>{sale.sale_date}</td>
+                        <td><strong>{sale.item_number}</strong></td>
+                        <td>{sale.item_name}</td>
+                        <td><span className="tag">{sale.platform}</span></td>
+                        <td>${(Number(sale.sale_price) || 0).toFixed(2)}</td>
+                        <td>${totalDeductions.toFixed(2)}</td>
+                        <td className={net >= 0 ? 'text-green' : 'text-red'}>
+                          <strong>{net >= 0 ? '+' : ''}${net.toFixed(2)}</strong>
+                        </td>
+                        <td className="action-cell">
+                          <button className="btn-icon" title="Edit" onClick={() => openEditSaleModal(sale)}>✏️</button>
+                          <button className="btn-icon" title="Delete" onClick={() => handleDeleteSale(sale)}>🗑️</button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
-      {/* --- ADD / EDIT SET MODAL --- */}
+      {/* MODAL: ADD / EDIT SET */}
       {isModalOpen && (
-        <div className="modal-overlay">
-          <div className="modal-content">
-            <h2>{editingSet ? 'Edit Set' : 'Add New Set'}</h2>
-            <form onSubmit={handleFormSubmit}>
-              <div className="form-group">
-                <label>Set Number *</label>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <input 
-                    type="text" 
-                    required 
-                    placeholder="e.g. 75192"
-                    value={formData.set_number} 
-                    onChange={(e) => setFormData({...formData, set_number: e.target.value})} 
-                    onBlur={() => handleLookupSet(true)}
-                  />
-                  <button 
-                    type="button" 
-                    className="btn btn-secondary" 
-                    onClick={() => handleLookupSet(true)}
-                    disabled={isLookingUpSet || !formData.set_number || !isOnline}
-                  >
-                    {isLookingUpSet ? '...' : '🔍 Lookup'}
-                  </button>
-                </div>
-              </div>
-              <div className="form-group">
-                <label>Set Name *</label>
-                <input type="text" required value={formData.set_name} onChange={(e) => setFormData({...formData, set_name: e.target.value})} />
-              </div>
+        <div className="modal-overlay" onClick={() => setIsModalOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h2>{editingSet ? 'Edit LEGO Set' : 'Add LEGO Set'}</h2>
+            <form onSubmit={handleSaveSet} className="modal-form">
               <div className="form-row">
-                <div className="form-group">
-                  <label>Theme</label>
-                  <input type="text" placeholder="e.g. Star Wars, Ninjago" value={formData.theme} onChange={(e) => setFormData({...formData, theme: e.target.value})} />
-                </div>
-                <div className="form-group">
-                  <label>Release Year</label>
-                  <input type="number" min="1949" max="2100" placeholder="e.g. 2017" value={formData.year_released} onChange={(e) => setFormData({...formData, year_released: e.target.value})} />
-                </div>
-              </div>
-              <div className="form-row">
-                <div className="form-group">
-                  <label>Quantity</label>
-                  <input type="number" min="1" value={formData.quantity} onChange={(e) => setFormData({...formData, quantity: parseInt(e.target.value) || 1})} />
-                </div>
-                <div className="form-group">
-                  <label>Condition</label>
+                <label>Set Number *
+                  <div className="input-with-btn">
+                    <input
+                      required
+                      value={formData.set_number}
+                      onChange={(e) => setFormData({ ...formData, set_number: e.target.value })}
+                      placeholder="e.g. 75192"
+                    />
+                    <button type="button" className="btn btn-secondary" onClick={() => handleLookupSet()} disabled={isLookingUpSet}>
+                      {isLookingUpSet ? '...' : '🔍 Lookup'}
+                    </button>
+                  </div>
+                </label>
+                <label>Condition
                   <select
                     value={formData.condition}
-                    onChange={(e) => {
-                      const nextCond = e.target.value;
-                      setFormData(prev => ({
-                        ...prev,
-                        condition: nextCond,
-                        has_box: nextCond === 'Used' && !prev.has_box ? 'Yes' : prev.has_box
-                      }));
-                    }}
+                    onChange={(e) => setFormData({ ...formData, condition: e.target.value })}
                   >
                     <option value="New">New</option>
                     <option value="Used">Used</option>
                   </select>
-                </div>
+                </label>
               </div>
+
+              <label>Set Name *
+                <input
+                  required
+                  value={formData.set_name}
+                  onChange={(e) => setFormData({ ...formData, set_name: e.target.value })}
+                  placeholder="Set title"
+                />
+              </label>
+
               <div className="form-row">
-                <div className="form-group">
-                  <label>Purchase Price ($)</label>
-                  <input type="number" step="0.01" value={formData.purchase_price} onChange={(e) => setFormData({...formData, purchase_price: parseFloat(e.target.value) || 0})} />
-                </div>
-                <div className="form-group">
-                  <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
-                    <span>Part-Out Value ($)</span>
-                    {formData.set_number && (
-                      <span style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                        <button
-                          type="button"
-                          onClick={() => handleLookupSet(true)}
-                          disabled={isLookingUpSet || !isOnline}
-                          style={{
-                            background: 'none',
-                            border: 'none',
-                            padding: 0,
-                            fontSize: '0.75rem',
-                            color: '#4ade80',
-                            cursor: 'pointer',
-                            fontWeight: 600
-                          }}
-                        >
-                          {isLookingUpSet ? '...' : '⚡ Auto-Fetch'}
-                        </button>
-                        <a
-                          href={getBrickLinkPartOutUrl(formData.set_number, formData.condition)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          style={{ fontSize: '0.75rem', color: '#60a5fa', textDecoration: 'none' }}
-                        >
-                          📊 BL POV
-                        </a>
-                      </span>
-                    )}
-                  </label>
-                  <input type="number" step="0.01" value={formData.part_out_value} onChange={(e) => setFormData({...formData, part_out_value: parseFloat(e.target.value) || 0})} />
-                </div>
+                <label>Theme
+                  <input
+                    value={formData.theme}
+                    onChange={(e) => setFormData({ ...formData, theme: e.target.value })}
+                    placeholder="e.g. Star Wars"
+                  />
+                </label>
+                <label>Year Released
+                  <input
+                    type="number"
+                    value={formData.year_released}
+                    onChange={(e) => setFormData({ ...formData, year_released: e.target.value })}
+                    placeholder="2024"
+                  />
+                </label>
               </div>
+
               <div className="form-row">
-                <div className="form-group">
-                  <label>Purchase Date</label>
-                  <input type="date" value={formData.purchase_dt} onChange={(e) => setFormData({...formData, purchase_dt: e.target.value})} />
-                </div>
-                <div className="form-group">
-                  <label>Shelf Location</label>
-                  <input type="text" value={formData.new_shelf} onChange={(e) => setFormData({...formData, new_shelf: e.target.value})} />
-                </div>
-              </div>
-              <div className="form-row">
-                <div className="form-group">
-                  <label>Store / Source</label>
-                  <input type="text" value={formData.store} onChange={(e) => setFormData({...formData, store: e.target.value})} />
-                </div>
-                <div className="form-group">
-                  <label>Polybag?</label>
-                  <select value={formData.polybag} onChange={(e) => setFormData({...formData, polybag: e.target.value})}>
+                <label>Quantity
+                  <input
+                    type="number"
+                    min="1"
+                    value={formData.quantity}
+                    onChange={(e) => setFormData({ ...formData, quantity: e.target.value })}
+                  />
+                </label>
+                <label>Has Box?
+                  <select
+                    value={formData.has_box}
+                    onChange={(e) => setFormData({ ...formData, has_box: e.target.value })}
+                  >
+                    <option value="">Unspecified</option>
+                    <option value="Yes">Yes</option>
+                    <option value="No">No</option>
+                  </select>
+                </label>
+                <label>Polybag?
+                  <select
+                    value={formData.polybag}
+                    onChange={(e) => setFormData({ ...formData, polybag: e.target.value })}
+                  >
                     <option value="No">No</option>
                     <option value="Yes">Yes</option>
                   </select>
-                </div>
+                </label>
               </div>
-              <div className="form-group">
-                <label>Has Box?</label>
-                <select value={formData.has_box} onChange={(e) => setFormData({...formData, has_box: e.target.value})}>
-                  <option value="">{formData.condition === 'New' ? 'Yes (Sealed)' : 'Not Specified'}</option>
-                  <option value="Yes">Yes (Box Included)</option>
-                  <option value="No">No (Loose / No Box)</option>
-                </select>
+
+              <div className="form-row">
+                <label>Purchase Price ($)
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={formData.purchase_price}
+                    onChange={(e) => setFormData({ ...formData, purchase_price: e.target.value })}
+                  />
+                </label>
+                <label>Retail / MSRP ($)
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={formData.retail_price}
+                    onChange={(e) => setFormData({ ...formData, retail_price: e.target.value })}
+                  />
+                </label>
+                <label>Part-Out Value ($)
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={formData.part_out_value}
+                    onChange={(e) => setFormData({ ...formData, part_out_value: e.target.value })}
+                  />
+                </label>
               </div>
-              <div className="form-group">
-                <label>Notes</label>
-                <textarea value={formData.item_notes} onChange={(e) => setFormData({...formData, item_notes: e.target.value})} />
+
+              <div className="form-row">
+                <label>Purchase Date
+                  <input
+                    type="date"
+                    value={formData.purchase_dt}
+                    onChange={(e) => setFormData({ ...formData, purchase_dt: e.target.value })}
+                  />
+                </label>
+                <label>Shelf Location
+                  <input
+                    value={formData.new_shelf}
+                    onChange={(e) => setFormData({ ...formData, new_shelf: e.target.value })}
+                    placeholder="e.g. Shelf A2"
+                  />
+                </label>
+                <label>Store / Source
+                  <input
+                    value={formData.store}
+                    onChange={(e) => setFormData({ ...formData, store: e.target.value })}
+                    placeholder="e.g. LEGO Store"
+                  />
+                </label>
               </div>
+
+              <label>Notes
+                <textarea
+                  rows="2"
+                  value={formData.item_notes}
+                  onChange={(e) => setFormData({ ...formData, item_notes: e.target.value })}
+                />
+              </label>
+
               <div className="modal-actions">
                 <button type="button" className="btn btn-secondary" onClick={() => setIsModalOpen(false)}>Cancel</button>
-                <button type="submit" className="btn btn-success">Save Set</button>
+                <button type="submit" className="btn btn-primary">Save Set</button>
               </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* --- ADD / EDIT MINIFIG MODAL --- */}
+      {/* MODAL: ADD / EDIT MINIFIG */}
       {isFigModalOpen && (
-        <div className="modal-overlay">
-          <div className="modal-content">
+        <div className="modal-overlay" onClick={() => setIsFigModalOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
             <h2>{editingFig ? 'Edit Minifigure' : 'Add Minifigure'}</h2>
-            <form onSubmit={handleFigFormSubmit}>
-              <div className="form-group">
-                <label>Fig Number *</label>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <input 
-                    type="text" 
-                    required 
-                    placeholder="e.g. sw0001a"
-                    value={figFormData.fig_number} 
-                    onChange={(e) => setFigFormData({...figFormData, fig_number: e.target.value})} 
-                    onBlur={handleLookupFig}
-                  />
-                  <button 
-                    type="button" 
-                    className="btn btn-secondary" 
-                    onClick={handleLookupFig}
-                    disabled={isLookingUpFig || !figFormData.fig_number || !isOnline}
+            <form onSubmit={handleSaveFig} className="modal-form">
+              <div className="form-row">
+                <label>Fig Number *
+                  <div className="input-with-btn">
+                    <input
+                      required
+                      value={figFormData.fig_number}
+                      onChange={(e) => setFigFormData({ ...figFormData, fig_number: e.target.value })}
+                      placeholder="e.g. sw0001a"
+                    />
+                    <button type="button" className="btn btn-secondary" onClick={() => handleLookupFig()} disabled={isLookingUpFig}>
+                      {isLookingUpFig ? '...' : '🔍 Lookup'}
+                    </button>
+                  </div>
+                </label>
+                <label>Condition
+                  <select
+                    value={figFormData.condition}
+                    onChange={(e) => setFigFormData({ ...figFormData, condition: e.target.value })}
                   >
-                    {isLookingUpFig ? '...' : '🔍 Lookup'}
-                  </button>
-                </div>
-              </div>
-              <div className="form-group">
-                <label>Fig Name *</label>
-                <input type="text" required value={figFormData.fig_name} onChange={(e) => setFigFormData({...figFormData, fig_name: e.target.value})} />
-              </div>
-              <div className="form-group">
-                <label>Theme</label>
-                <input type="text" placeholder="e.g. Star Wars, Ninjago, Marvel" value={figFormData.theme} onChange={(e) => setFigFormData({...figFormData, theme: e.target.value})} />
-              </div>
-              <div className="form-row">
-                <div className="form-group">
-                  <label>Quantity</label>
-                  <input type="number" min="1" value={figFormData.quantity} onChange={(e) => setFigFormData({...figFormData, quantity: parseInt(e.target.value) || 1})} />
-                </div>
-                <div className="form-group">
-                  <label>Status</label>
-                  <select value={figFormData.status} onChange={(e) => setFigFormData({...figFormData, status: e.target.value})}>
-                    <option value="In Collection">In Collection</option>
-                    <option value="For Sale">For Sale</option>
-                    <option value="Draft / Unsorted">Draft / Unsorted</option>
-                  </select>
-                </div>
-              </div>
-              <div className="form-row">
-                <div className="form-group">
-                  <label>Condition</label>
-                  <select value={figFormData.condition} onChange={(e) => setFigFormData({...figFormData, condition: e.target.value})}>
                     <option value="New">New</option>
                     <option value="Used">Used</option>
                   </select>
-                </div>
-                <div className="form-group">
-                  <label>Purchase Price ($)</label>
-                  <input type="number" step="0.01" value={figFormData.purchase_price} onChange={(e) => setFigFormData({...figFormData, purchase_price: parseFloat(e.target.value) || 0})} />
-                </div>
+                </label>
               </div>
-              <div className="form-group">
-                <label>Shelf Location</label>
-                <input type="text" value={figFormData.shelf_location} onChange={(e) => setFigFormData({...figFormData, shelf_location: e.target.value})} />
+
+              <label>Minifigure Name *
+                <input
+                  required
+                  value={figFormData.fig_name}
+                  onChange={(e) => setFigFormData({ ...figFormData, fig_name: e.target.value })}
+                />
+              </label>
+
+              <div className="form-row">
+                <label>Theme
+                  <input
+                    value={figFormData.theme}
+                    onChange={(e) => setFigFormData({ ...figFormData, theme: e.target.value })}
+                  />
+                </label>
+                <label>Quantity
+                  <input
+                    type="number"
+                    min="1"
+                    value={figFormData.quantity}
+                    onChange={(e) => setFigFormData({ ...figFormData, quantity: e.target.value })}
+                  />
+                </label>
+                <label>Status
+                  <select
+                    value={figFormData.status}
+                    onChange={(e) => setFigFormData({ ...figFormData, status: e.target.value })}
+                  >
+                    <option value="In Collection">In Collection</option>
+                    <option value="For Sale">For Sale</option>
+                    <option value="Listed">Listed</option>
+                  </select>
+                </label>
               </div>
-              <div className="form-group">
-                <label>Notes</label>
-                <textarea value={figFormData.notes} onChange={(e) => setFigFormData({...figFormData, notes: e.target.value})} />
+
+              <div className="form-row">
+                <label>Purchase Price ($)
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={figFormData.purchase_price}
+                    onChange={(e) => setFigFormData({ ...figFormData, purchase_price: e.target.value })}
+                  />
+                </label>
+                <label>Shelf / Case Location
+                  <input
+                    value={figFormData.shelf_location}
+                    onChange={(e) => setFigFormData({ ...figFormData, shelf_location: e.target.value })}
+                  />
+                </label>
               </div>
+
+              <label>Notes
+                <textarea
+                  rows="2"
+                  value={figFormData.notes}
+                  onChange={(e) => setFigFormData({ ...figFormData, notes: e.target.value })}
+                />
+              </label>
+
               <div className="modal-actions">
                 <button type="button" className="btn btn-secondary" onClick={() => setIsFigModalOpen(false)}>Cancel</button>
-                <button type="submit" className="btn btn-success">Save Minifig</button>
+                <button type="submit" className="btn btn-primary">Save Minifig</button>
               </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* --- WISHLIST MODAL --- */}
+      {/* MODAL: WISHLIST */}
       {isWishModalOpen && (
-        <div className="modal-overlay">
-          <div className="modal-content">
-            <h2>{editingWish ? 'Edit Wishlist Item' : 'Add to Wishlist'}</h2>
-            <form onSubmit={handleWishFormSubmit}>
-              <div className="form-group">
-                <label>Item Number *</label>
-                <div style={{ display: 'flex', gap: '8px' }}>
-                  <input 
-                    type="text" 
-                    required 
-                    placeholder="e.g. 75192 or sw0001a"
-                    value={wishFormData.item_number} 
-                    onChange={(e) => setWishFormData({...wishFormData, item_number: e.target.value})} 
-                    onBlur={handleLookupWish}
-                  />
-                  <button 
-                    type="button" 
-                    className="btn btn-secondary" 
-                    onClick={handleLookupWish}
-                    disabled={isLookingUpWish || !wishFormData.item_number || !isOnline}
-                  >
-                    {isLookingUpWish ? '...' : '🔍 Lookup'}
-                  </button>
-                </div>
-              </div>
-              <div className="form-group">
-                <label>Item Name *</label>
-                <input type="text" required value={wishFormData.item_name} onChange={(e) => setWishFormData({...wishFormData, item_name: e.target.value})} />
-              </div>
+        <div className="modal-overlay" onClick={() => setIsWishModalOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h2>{editingWish ? 'Edit Wishlist Item' : 'Add Wishlist Item'}</h2>
+            <form onSubmit={handleSaveWish} className="modal-form">
               <div className="form-row">
-                <div className="form-group">
-                  <label>Type</label>
-                  <select value={wishFormData.item_type} onChange={(e) => setWishFormData({...wishFormData, item_type: e.target.value})}>
+                <label>Type
+                  <select
+                    value={wishFormData.item_type}
+                    onChange={(e) => setWishFormData({ ...wishFormData, item_type: e.target.value })}
+                  >
                     <option value="SET">SET</option>
                     <option value="MINIFIG">MINIFIG</option>
                   </select>
-                </div>
-                <div className="form-group">
-                  <label>Priority</label>
-                  <select value={wishFormData.priority} onChange={(e) => setWishFormData({...wishFormData, priority: e.target.value})}>
+                </label>
+                <label>Item Number *
+                  <div className="input-with-btn">
+                    <input
+                      required
+                      value={wishFormData.item_number}
+                      onChange={(e) => setWishFormData({ ...wishFormData, item_number: e.target.value })}
+                    />
+                    <button type="button" className="btn btn-secondary" onClick={handleLookupWish} disabled={isLookingUpWish}>
+                      {isLookingUpWish ? '...' : '🔍'}
+                    </button>
+                  </div>
+                </label>
+              </div>
+              <label>Item Name *
+                <input
+                  required
+                  value={wishFormData.item_name}
+                  onChange={(e) => setWishFormData({ ...wishFormData, item_name: e.target.value })}
+                />
+              </label>
+              <div className="form-row">
+                <label>Target Price ($)
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={wishFormData.target_price}
+                    onChange={(e) => setWishFormData({ ...wishFormData, target_price: e.target.value })}
+                  />
+                </label>
+                <label>Priority
+                  <select
+                    value={wishFormData.priority}
+                    onChange={(e) => setWishFormData({ ...wishFormData, priority: e.target.value })}
+                  >
                     <option value="High">High</option>
                     <option value="Medium">Medium</option>
                     <option value="Low">Low</option>
                   </select>
-                </div>
+                </label>
               </div>
-              <div className="form-group">
-                <label>Target Price ($)</label>
-                <input type="number" step="0.01" value={wishFormData.target_price} onChange={(e) => setWishFormData({...wishFormData, target_price: parseFloat(e.target.value) || 0})} />
-              </div>
-              <div className="form-group">
-                <label>Notes</label>
-                <textarea value={wishFormData.notes} onChange={(e) => setWishFormData({...wishFormData, notes: e.target.value})} />
-              </div>
+              <label>Notes
+                <textarea
+                  rows="2"
+                  value={wishFormData.notes}
+                  onChange={(e) => setWishFormData({ ...wishFormData, notes: e.target.value })}
+                />
+              </label>
               <div className="modal-actions">
                 <button type="button" className="btn btn-secondary" onClick={() => setIsWishModalOpen(false)}>Cancel</button>
-                <button type="submit" className="btn btn-success">Save Wishlist Item</button>
+                <button type="submit" className="btn btn-primary">Save</button>
               </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* --- SALE MODAL (WITH AUTO-INVENTORY DEDUCTION) --- */}
+      {/* MODAL: RECORD / EDIT SALE */}
       {isSaleModalOpen && (
-        <div className="modal-overlay">
-          <div className="modal-content">
-            <h2>{editingSale ? 'Edit Sale Entry' : 'Log New Sale'}</h2>
-            <form onSubmit={handleSaleFormSubmit}>
-              <div className="form-group">
-                <label>Item Number *</label>
-                <input type="text" required value={saleFormData.item_number} onChange={(e) => setSaleFormData({...saleFormData, item_number: e.target.value})} />
-              </div>
-              <div className="form-group">
-                <label>Item Name *</label>
-                <input type="text" required value={saleFormData.item_name} onChange={(e) => setSaleFormData({...saleFormData, item_name: e.target.value})} />
-              </div>
+        <div className="modal-overlay" onClick={() => setIsSaleModalOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h2>{editingSale ? 'Edit Sale' : 'Record Sale'}</h2>
+            <form onSubmit={handleSaveSale} className="modal-form">
               <div className="form-row">
-                <div className="form-group">
-                  <label>Sale Date</label>
-                  <input type="date" required value={saleFormData.sale_date} onChange={(e) => setSaleFormData({...saleFormData, sale_date: e.target.value})} />
-                </div>
-                <div className="form-group">
-                  <label>Platform</label>
-                  <select value={saleFormData.platform} onChange={(e) => setSaleFormData({...saleFormData, platform: e.target.value})}>
+                <label>Item Number *
+                  <input
+                    required
+                    value={saleFormData.item_number}
+                    onChange={(e) => setSaleFormData({ ...saleFormData, item_number: e.target.value })}
+                  />
+                </label>
+                <label>Type
+                  <select
+                    value={saleFormData.item_type}
+                    onChange={(e) => setSaleFormData({ ...saleFormData, item_type: e.target.value })}
+                  >
+                    <option value="SET">SET</option>
+                    <option value="MINIFIG">MINIFIG</option>
+                  </select>
+                </label>
+              </div>
+              <label>Item Name *
+                <input
+                  required
+                  value={saleFormData.item_name}
+                  onChange={(e) => setSaleFormData({ ...saleFormData, item_name: e.target.value })}
+                />
+              </label>
+              <div className="form-row">
+                <label>Sale Date
+                  <input
+                    type="date"
+                    value={saleFormData.sale_date}
+                    onChange={(e) => setSaleFormData({ ...saleFormData, sale_date: e.target.value })}
+                  />
+                </label>
+                <label>Platform
+                  <select
+                    value={saleFormData.platform}
+                    onChange={(e) => setSaleFormData({ ...saleFormData, platform: e.target.value })}
+                  >
                     <option value="eBay">eBay</option>
                     <option value="BrickLink">BrickLink</option>
+                    <option value="Facebook Marketplace">Facebook Marketplace</option>
+                    <option value="Mercari">Mercari</option>
+                    <option value="Whatnot">Whatnot</option>
                     <option value="Local / Cash">Local / Cash</option>
-                    <option value="Other">Other</option>
                   </select>
-                </div>
+                </label>
               </div>
               <div className="form-row">
-                <div className="form-group">
-                  <label>Sale Price ($)</label>
-                  <input type="number" step="0.01" value={saleFormData.sale_price} onChange={(e) => setSaleFormData({...saleFormData, sale_price: parseFloat(e.target.value) || 0})} />
-                </div>
-                <div className="form-group">
-                  <label>Original Cost ($)</label>
-                  <input type="number" step="0.01" value={saleFormData.cost_price} onChange={(e) => setSaleFormData({...saleFormData, cost_price: parseFloat(e.target.value) || 0})} />
-                </div>
+                <label>Sale Price ($)
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={saleFormData.sale_price}
+                    onChange={(e) => setSaleFormData({ ...saleFormData, sale_price: e.target.value })}
+                  />
+                </label>
+                <label>Cost Basis ($)
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={saleFormData.cost_price}
+                    onChange={(e) => setSaleFormData({ ...saleFormData, cost_price: e.target.value })}
+                  />
+                </label>
               </div>
               <div className="form-row">
-                <div className="form-group">
-                  <label>Platform Fees ($)</label>
-                  <input type="number" step="0.01" value={saleFormData.platform_fees} onChange={(e) => setSaleFormData({...saleFormData, platform_fees: parseFloat(e.target.value) || 0})} />
-                </div>
-                <div className="form-group">
-                  <label>Shipping Cost ($)</label>
-                  <input type="number" step="0.01" value={saleFormData.shipping_cost} onChange={(e) => setSaleFormData({...saleFormData, shipping_cost: parseFloat(e.target.value) || 0})} />
-                </div>
+                <label>Platform Fees ($)
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={saleFormData.platform_fees}
+                    onChange={(e) => setSaleFormData({ ...saleFormData, platform_fees: e.target.value })}
+                  />
+                </label>
+                <label>Shipping Cost ($)
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={saleFormData.shipping_cost}
+                    onChange={(e) => setSaleFormData({ ...saleFormData, shipping_cost: e.target.value })}
+                  />
+                </label>
               </div>
-
-              {saleSourceItem && (
-                <div
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: '8px',
-                    backgroundColor: 'rgba(59,130,246,0.14)',
-                    border: '1px solid rgba(59,130,246,0.35)',
-                    marginBottom: '12px'
-                  }}
-                >
-                  <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', margin: 0, fontWeight: 600 }}>
-                    <input
-                      type="checkbox"
-                      checked={deductFromInventory}
-                      onChange={(e) => setDeductFromInventory(e.target.checked)}
-                      style={{ width: '16px', height: '16px' }}
-                    />
-                    <span>
-                      Auto-deduct 1 from inventory (
-                      {(saleSourceItem.item.quantity || 1) > 1
-                        ? `Qty ${saleSourceItem.item.quantity} → ${(saleSourceItem.item.quantity || 1) - 1}`
-                        : 'Qty 1 → Remove item'}
-                      )
-                    </span>
-                  </label>
-                </div>
+              {saleSourceItem && !editingSale && (
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={deductFromInventory}
+                    onChange={(e) => setDeductFromInventory(e.target.checked)}
+                  />
+                  Deduct 1 unit from inventory automatically
+                </label>
               )}
-
-              <div className="form-group">
-                <label>Notes</label>
-                <textarea value={saleFormData.notes} onChange={(e) => setSaleFormData({...saleFormData, notes: e.target.value})} />
-              </div>
+              <label>Notes
+                <textarea
+                  rows="2"
+                  value={saleFormData.notes}
+                  onChange={(e) => setSaleFormData({ ...saleFormData, notes: e.target.value })}
+                />
+              </label>
               <div className="modal-actions">
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => {
-                    setIsSaleModalOpen(false);
-                    setSaleSourceItem(null);
-                    setDeductFromInventory(false);
-                  }}
-                >
-                  Cancel
-                </button>
-                <button type="submit" className="btn btn-success">Save Sale</button>
+                <button type="button" className="btn btn-secondary" onClick={() => setIsSaleModalOpen(false)}>Cancel</button>
+                <button type="submit" className="btn btn-primary">Save Sale</button>
               </div>
             </form>
           </div>
         </div>
       )}
 
-      {/* --- AI PHOTO SCAN MODAL --- */}
-      {isScanModalOpen && (
-        <div className="modal-overlay">
-          <div className="modal-content">
-            <h2>📷 AI Minifig Identifier</h2>
-            <div className="scan-body">
-              <input type="file" accept="image/*" capture="environment" ref={fileInputRef} onChange={handleFileChange} style={{ display: 'none' }} />
-              {!previewImage ? (
-                <div className="upload-box" onClick={() => fileInputRef.current.click()}>
-                  <p>Tap here to take a photo or upload an image of a minifig</p>
-                </div>
-              ) : (
-                <div className="image-preview-container">
-                  <img src={previewImage} alt="Preview" className="scan-preview" />
-                  <button className="btn btn-secondary btn-sm" onClick={() => setPreviewImage(null)}>Retake Photo</button>
+      {/* MODAL: CSV IMPORT */}
+      {isImportModalOpen && (
+        <div className="modal-overlay" onClick={() => setIsImportModalOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h2>📥 Import CSV Data</h2>
+            <div className="modal-form">
+              <div className="form-row">
+                <label>Import Into
+                  <select value={importTargetType} onChange={(e) => handleImportTargetChange(e.target.value)}>
+                    <option value="SETS">Sets Inventory</option>
+                    <option value="MINIFIGS">Minifigures</option>
+                    <option value="WISHLIST">Wishlist</option>
+                    <option value="SALES">Sales Ledger</option>
+                  </select>
+                </label>
+                <label>Duplicate Handling
+                  <select value={importDuplicateMode} onChange={(e) => setImportDuplicateMode(e.target.value)}>
+                    <option value="ADD_QTY">Merge / Add Quantity</option>
+                    <option value="SEPARATE">Add as Separate Row</option>
+                    <option value="SKIP">Skip Duplicates</option>
+                  </select>
+                </label>
+              </div>
+
+              <div className="form-row">
+                <input ref={csvFileInputRef} type="file" accept=".csv,text/csv" onChange={handleCsvFileSelected} />
+                <button type="button" className="btn btn-secondary" onClick={handleDownloadSampleCsv}>
+                  📄 Sample CSV
+                </button>
+              </div>
+
+              {importFileName && (
+                <div className="import-preview-box">
+                  <p>
+                    File: <strong>{importFileName}</strong> — Ready to import{' '}
+                    <strong>{importParsedRows.length}</strong> row(s)
+                    {importSkippedCount > 0 ? ` (${importSkippedCount} invalid skipped)` : ''}.
+                  </p>
                 </div>
               )}
+
+              <div className="modal-actions">
+                <button type="button" className="btn btn-secondary" onClick={() => setIsImportModalOpen(false)}>Cancel</button>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!importParsedRows.length || isImportingCsv}
+                  onClick={handleConfirmCsvImport}
+                >
+                  {isImportingCsv ? 'Importing...' : `Import ${importParsedRows.length} Row(s)`}
+                </button>
+              </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: AI SCANNER */}
+      {isScanModalOpen && (
+        <div className="modal-overlay" onClick={() => setIsScanModalOpen(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h2>📷 AI LEGO Identifier</h2>
+            <p className="sub-meta">Upload or snap a photo of a LEGO box, set, or minifigure.</p>
+            <input ref={fileInputRef} type="file" accept="image/*" capture="environment" onChange={handleScanImageChange} />
+            {previewImage && (
+              <div className="scan-preview">
+                <img src={previewImage} alt="Preview" />
+              </div>
+            )}
             <div className="modal-actions">
-              <button type="button" className="btn btn-secondary" onClick={() => { setIsScanModalOpen(false); setPreviewImage(null); }}>Cancel</button>
-              <button type="button" className="btn btn-primary" disabled={!previewImage || isAnalyzing} onClick={handleAnalyzePhoto}>
-                {isAnalyzing ? 'Analyzing with AI...' : 'Identify Minifig'}
+              <button type="button" className="btn btn-secondary" onClick={() => setIsScanModalOpen(false)}>Cancel</button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!previewImage || isAnalyzing}
+                onClick={handleAnalyzeImage}
+              >
+                {isAnalyzing ? 'Analyzing...' : 'Identify Item'}
               </button>
             </div>
           </div>
         </div>
       )}
 
+      {/* MODAL: ITEM DETAIL SHEET */}
+      {detailItem && (
+        <div className="modal-overlay" onClick={() => setDetailItem(null)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h2>
+              {detailItem.type === 'SET'
+                ? `${detailItem.data.set_number} — ${detailItem.data.set_name}`
+                : `${detailItem.data.fig_number} — ${detailItem.data.fig_name}`}
+            </h2>
+            <pre className="detail-json">{JSON.stringify(detailItem.data, null, 2)}</pre>
+            <div className="modal-actions">
+              <button className="btn btn-primary" onClick={() => setDetailItem(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* LIGHTBOX: ZOOMED IMAGE */}
+      {zoomedImageUrl && (
+        <div className="modal-overlay" onClick={() => setZoomedImageUrl(null)}>
+          <div className="lightbox-box" onClick={(e) => e.stopPropagation()}>
+            <img src={zoomedImageUrl} alt="Zoomed LEGO item" />
+            <button className="btn btn-secondary" onClick={() => setZoomedImageUrl(null)}>Close</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
