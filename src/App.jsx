@@ -612,7 +612,10 @@ function App() {
       groups.get(key).push(s);
     });
 
-    const uniqueKeys = Array.from(groups.keys());
+    const allUniqueKeys = Array.from(groups.keys());
+    const DAILY_BRICKSET_CAP = 95;
+    const uniqueKeys = allUniqueKeys.slice(0, DAILY_BRICKSET_CAP);
+    const remainingCount = Math.max(0, allUniqueKeys.length - uniqueKeys.length);
     let updatedRowsCount = 0;
 
     for (let i = 0; i < uniqueKeys.length; i++) {
@@ -622,7 +625,9 @@ function App() {
       const sampleSetNum = String(sampleRow.set_number).trim();
       const sampleCond = sampleRow.condition || 'New';
       const needsPov = matchingRows.some(r => !(Number(r.part_out_value) > 0));
-      setSyncStatus(`📅 Updating year, theme, MSRP & part-out values (${i + 1}/${uniqueKeys.length})...`);
+      setSyncStatus(
+        `📅 Updating batch (${i + 1}/${uniqueKeys.length}${remainingCount > 0 ? ` · ${remainingCount} queued for tomorrow` : ''})...`
+      );
 
       try {
         const res = await fetch(
@@ -683,7 +688,7 @@ function App() {
       }
     }
 
-    return updatedRowsCount;
+    return { updatedRowsCount, remainingCount };
   };
 
   const handleSync = async () => {
@@ -715,12 +720,15 @@ function App() {
       console.warn('Could not refresh sets before metadata backfill:', err);
     }
 
-    const backfilledCount = await backfillMissingSetMetadata(latestSets);
+    const { updatedRowsCount, remainingCount } = await backfillMissingSetMetadata(latestSets);
     await Promise.all([fetchSets(), fetchMinifigs(), fetchWishlist(), fetchSales()]);
+    const remainderNote = remainingCount > 0
+      ? ` (${remainingCount} sets left for future daily syncs)`
+      : ' All sets up to date!';
     setSyncStatus(
-      backfilledCount > 0
-        ? `✅ ${baseMsg} Updated year, theme, MSRP & part-out value on ${backfilledCount} set(s).`
-        : `✅ ${baseMsg} 6-mo New/Used averages, years, themes, MSRP & part-out values are up to date.`
+      updatedRowsCount > 0
+        ? `✅ ${baseMsg} Updated ${updatedRowsCount} set(s) in today's 95-call batch.${remainderNote}`
+        : `✅ ${baseMsg}${remainderNote}`
     );
   };
 
