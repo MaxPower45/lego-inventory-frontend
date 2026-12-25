@@ -359,6 +359,7 @@ function App() {
   const [loadingSets, setLoadingSets] = useState(() => readCache(CACHE_KEYS.sets, []).length === 0);
   const [filterPolybag, setFilterPolybag] = useState('ALL');
   const [filterSetTheme, setFilterSetTheme] = useState('ALL');
+  const [filterSetShelf, setFilterSetShelf] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
   const [minifigs, setMinifigs] = useState(() => readCache(CACHE_KEYS.minifigs, []));
@@ -1988,18 +1989,28 @@ function App() {
   };
 
   const availableSetThemes = Array.from(new Set(sets.map(s => s.theme).filter(Boolean))).sort();
+  const availableSetShelves = Array.from(
+    new Set(sets.map(s => (s.new_shelf || '').trim()).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
   const availableFigThemes = Array.from(new Set(minifigs.map(f => f.theme).filter(Boolean))).sort();
 
   const filteredSets = sets.filter(s => {
     const q = searchQuery.toLowerCase();
+    const shelfVal = (s.new_shelf || '').trim();
     const matchesSearch = s.set_name?.toLowerCase().includes(q) || 
                           s.set_number?.toLowerCase().includes(q) ||
                           s.theme?.toLowerCase().includes(q) ||
+                          shelfVal.toLowerCase().includes(q) ||
                           (s.year_released > 0 && String(s.year_released).includes(q)) ||
                           s.store?.toLowerCase().includes(q) ||
                           s.item_notes?.toLowerCase().includes(q);
     if (!matchesSearch) return false;
     if (filterSetTheme !== 'ALL' && (s.theme || '') !== filterSetTheme) return false;
+    if (filterSetShelf === 'UNASSIGNED') {
+      if (shelfVal !== '') return false;
+    } else if (filterSetShelf !== 'ALL' && shelfVal !== filterSetShelf) {
+      return false;
+    }
     if (filterPolybag === 'YES') return (s.polybag?.toLowerCase() === 'yes' || s.polybag?.toLowerCase() === 'true');
     if (filterPolybag === 'NO') return (!s.polybag || s.polybag?.toLowerCase() === 'no' || s.polybag?.toLowerCase() === 'false');
     return true;
@@ -2254,7 +2265,17 @@ function App() {
           </section>
 
           <section className="controls-row">
-            <input type="text" placeholder="Search name, set #, year, theme, store..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="search-input" />
+            <input type="text" placeholder="Search name, set #, shelf, year, theme, store..." value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="search-input" />
+            <div className="filter-group">
+              <label>Shelf:</label>
+              <select value={filterSetShelf} onChange={(e) => setFilterSetShelf(e.target.value)}>
+                <option value="ALL">All Shelves</option>
+                <option value="UNASSIGNED">Unassigned</option>
+                {availableSetShelves.map(sh => (
+                  <option key={sh} value={sh}>{sh}</option>
+                ))}
+              </select>
+            </div>
             <div className="filter-group">
               <label>Theme:</label>
               <select value={filterSetTheme} onChange={(e) => setFilterSetTheme(e.target.value)}>
@@ -2547,6 +2568,11 @@ function App() {
                 {shelfBreakdown.map((row) => (
                   <div
                     key={row.shelf}
+                    onClick={() => {
+                      setFilterSetShelf(row.shelf === 'Unassigned' ? 'UNASSIGNED' : row.shelf);
+                      setActiveTab('sets');
+                    }}
+                    title="Tap to view sets on this shelf"
                     style={{
                       display: 'flex',
                       justifyContent: 'space-between',
@@ -2555,7 +2581,8 @@ function App() {
                       borderRadius: '8px',
                       backgroundColor: 'rgba(255,255,255,0.06)',
                       border: '1px solid rgba(255,255,255,0.15)',
-                      color: '#f8fafc'
+                      color: '#f8fafc',
+                      cursor: 'pointer'
                     }}
                   >
                     <div>
