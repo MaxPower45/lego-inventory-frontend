@@ -367,6 +367,8 @@ function App() {
   const [minifigSearchQuery, setMinifigSearchQuery] = useState('');
   const [minifigStatusFilter, setMinifigStatusFilter] = useState('ALL');
   const [filterFigTheme, setFilterFigTheme] = useState('ALL');
+  const [filterFigShelf, setFilterFigShelf] = useState('ALL');
+  const [isBulkDeletingFigs, setIsBulkDeletingFigs] = useState(false);
 
   const [wishlist, setWishlist] = useState(() => readCache(CACHE_KEYS.wishlist, []));
   const [loadingWishlist, setLoadingWishlist] = useState(false);
@@ -602,9 +604,8 @@ function App() {
           !(Number(s.retail_price) > 0) ||
           !(Number(s.part_out_value) > 0))
     );
-    if (!targetSets.length) return 0;
+    if (!targetSets.length) return { updatedRowsCount: 0, remainingCount: 0 };
 
-    // Group rows by normalized set_number + condition so each unique set/condition is looked up only once
     const groups = new Map();
     targetSets.forEach(s => {
       const cond = (s.condition || 'New').trim().toLowerCase();
@@ -1532,6 +1533,54 @@ function App() {
     }
   };
 
+  const handleBulkDeleteFilteredFigs = async (targets) => {
+    if (!targets || targets.length === 0) return;
+    const scopeLabel = filterFigShelf !== 'ALL'
+      ? `on shelf "${filterFigShelf}"`
+      : 'matching your current filter';
+    if (!window.confirm(`Delete all ${targets.length} minifigure(s) ${scopeLabel}? This cannot be undone.`)) {
+      return;
+    }
+
+    setIsBulkDeletingFigs(true);
+    const targetIds = new Set(targets.map(f => f.id));
+    const remaining = minifigs.filter(f => !targetIds.has(f.id));
+    setMinifigs(remaining);
+    writeCache(CACHE_KEYS.minifigs, remaining);
+    if (detailItem?.type === 'MINIFIG' && targetIds.has(detailItem.data?.id)) {
+      setDetailItem(null);
+    }
+
+    let deletedServerCount = 0;
+    for (const fig of targets) {
+      if (fig.id < 0) {
+        updateOfflineQueueByTempId(fig.id, null, true);
+        continue;
+      }
+      if (!navigator.onLine) {
+        enqueueOfflineAction({ endpoint: `/minifigs/${fig.id}`, method: 'DELETE', label: `Delete minifig #${fig.id}` });
+        continue;
+      }
+      try {
+        const res = await fetch(`${API_BASE}/minifigs/${fig.id}`, { method: 'DELETE' });
+        if (res.ok) deletedServerCount++;
+        else enqueueOfflineAction({ endpoint: `/minifigs/${fig.id}`, method: 'DELETE', label: `Delete minifig #${fig.id}` });
+      } catch (err) {
+        enqueueOfflineAction({ endpoint: `/minifigs/${fig.id}`, method: 'DELETE', label: `Delete minifig #${fig.id}` });
+      }
+    }
+
+    if (navigator.onLine) {
+      await fetchMinifigs();
+    }
+    setIsBulkDeletingFigs(false);
+    setSyncStatus(
+      navigator.onLine
+        ? `🗑️ Deleted ${deletedServerCount || targets.length} minifigure(s) ${scopeLabel}.`
+        : `📴 Queued deletion of ${targets.length} minifigure(s) for sync.`
+    );
+  };
+
   const handleQuickSellFig = (figItem) => {
     setEditingSale(null);
     setSaleSourceItem({ type: 'MINIFIG', item: figItem });
@@ -1993,6 +2042,9 @@ function App() {
     new Set(sets.map(s => (s.new_shelf || '').trim()).filter(Boolean))
   ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
   const availableFigThemes = Array.from(new Set(minifigs.map(f => f.theme).filter(Boolean))).sort();
+  const availableFigShelves = Array.from(
+    new Set(minifigs.map(f => (f.shelf_location || '').trim()).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' }));
 
   const filteredSets = sets.filter(s => {
     const q = searchQuery.toLowerCase();
@@ -2034,15 +2086,28 @@ function App() {
 
   const filteredMinifigs = minifigs.filter(f => {
     const q = minifigSearchQuery.toLowerCase();
+    const shelfVal = (f.shelf_location || '').trim();
     const matchesSearch = f.fig_name?.toLowerCase().includes(q) || 
                           f.fig_number?.toLowerCase().includes(q) || 
                           f.theme?.toLowerCase().includes(q) || 
+                          shelfVal.toLowerCase().includes(q) ||
                           f.notes?.toLowerCase().includes(q);
     if (!matchesSearch) return false;
+    if (filterFigShelf === 'UNASSIGNED') {
+      if (shelfVal !== '') return false;
+    } else if (filterFigShelf !== 'ALL' && shelfVal !== filterFigShelf) {
+      return false;
+    }
     if (filterFigTheme !== 'ALL' && (f.theme || '') !== filterFigTheme) return false;
     if (minifigStatusFilter !== 'ALL' && (f.status || 'In Collection') !== minifigStatusFilter) return false;
     return true;
   });
+
+  const hasActiveFigFilter =
+    filterFigShelf !== 'ALL' ||
+    filterFigTheme !== 'ALL' ||
+    minifigStatusFilter !== 'ALL' ||
+    minifigSearchQuery.trim() !== '';
 
   const sortedMinifigs = sortData(filteredMinifigs, (item, field) => {
     if (field === 'market_price') {
@@ -2386,7 +2451,17 @@ function App() {
           </section>
 
           <section className="controls-row">
-            <input type="text" placeholder="Search minifigs or themes..." value={minifigSearchQuery} onChange={(e) => setMinifigSearchQuery(e.target.value)} className="search-input" />
+            <input type="text" placeholder="Search minifigs, shelf, or themes..." value={minifigSearchQuery} onChange={(e) => setMinifigSearchQuery(e.target.value)} className="search-input" />
+            <div className="filter-group">
+              <label>Shelf:</label>
+              <select value={filterFigShelf} onChange={(e) => setFilterFigShelf(e.target.value)}>
+                <option value="ALL">All Shelves</option>
+                <option value="UNASSIGNED">Unassigned</option>
+                {availableFigShelves.map(sh => (
+                  <option key={sh} value={sh}>{sh}</option>
+                ))}
+              </select>
+            </div>
             <div className="filter-group">
               <label>Theme:</label>
               <select value={filterFigTheme} onChange={(e) => setFilterFigTheme(e.target.value)}>
@@ -2419,6 +2494,17 @@ function App() {
             <div className="button-group">
               <button className="btn btn-primary" onClick={() => setIsScanModalOpen(true)}>📷 Snap & Identify</button>
               <button className="btn btn-success" onClick={() => handleOpenFigModal()}>+ Add Minifig</button>
+              {hasActiveFigFilter && filteredMinifigs.length > 0 && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ backgroundColor: '#dc2626', color: '#fff' }}
+                  disabled={isBulkDeletingFigs}
+                  onClick={() => handleBulkDeleteFilteredFigs(filteredMinifigs)}
+                >
+                  {isBulkDeletingFigs ? 'Deleting...' : `🗑️ Delete Filtered (${filteredMinifigs.length})`}
+                </button>
+              )}
             </div>
           </section>
 
@@ -3585,14 +3671,14 @@ function App() {
                   target="_blank"
                   rel="noopener noreferrer"
                   className="btn btn-secondary"
-                  style={{ flex: 1, textAlign: 'center', textDecoration: 'none', minWidth: '130px' }}
+                  style={{ flex: 1, textAlign: 'center', textDecoration: 'none', minWidth: '115px' }}
                 >
                   🔗 BrickLink
                 </a>
                 <button
                   type="button"
                   className="btn btn-primary"
-                  style={{ flex: 1, minWidth: '100px' }}
+                  style={{ flex: 1, minWidth: '90px' }}
                   onClick={() => {
                     const target = item;
                     setDetailItem(null);
@@ -3605,7 +3691,7 @@ function App() {
                 <button
                   type="button"
                   className="btn btn-success"
-                  style={{ flex: 1, minWidth: '100px' }}
+                  style={{ flex: 1, minWidth: '90px' }}
                   onClick={() => {
                     const target = item;
                     setDetailItem(null);
@@ -3614,6 +3700,17 @@ function App() {
                   }}
                 >
                   💰 Sell
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ flex: 1, minWidth: '95px', backgroundColor: '#dc2626', color: '#fff' }}
+                  onClick={() => {
+                    if (isSet) handleDeleteSet(item.id);
+                    else handleDeleteFig(item.id);
+                  }}
+                >
+                  🗑️ Delete
                 </button>
               </div>
             </div>
