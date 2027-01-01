@@ -395,6 +395,7 @@ function App() {
   // Detail Sheet & Image Zoom State
   const [detailItem, setDetailItem] = useState(null);
   const [zoomedImageUrl, setZoomedImageUrl] = useState(null);
+  const [isRefreshingFigPrice, setIsRefreshingFigPrice] = useState(false);
 
   // CSV Import Modal State
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
@@ -1252,6 +1253,36 @@ function App() {
         label: `Condition: ${nextCondition} for Minifig ${figItem.fig_number}`
       });
       setSyncStatus(`📴 Server unreachable — queued Condition update offline.`);
+    }
+  };
+
+  const handleRefreshSingleFigPrice = async (figItem) => {
+    if (!figItem || figItem.id < 0 || !navigator.onLine || isRefreshingFigPrice) return;
+    setIsRefreshingFigPrice(true);
+    setSyncStatus(`🔄 Refreshing BrickLink price for ${figItem.fig_number}...`);
+    try {
+      const res = await fetch(`${API_BASE}/minifigs/${figItem.id}/sync`, { method: 'POST' });
+      if (!res.ok) throw new Error('Server returned error');
+      const data = await res.json();
+      const updatedItem = {
+        ...figItem,
+        market_price_new: data.market_price_new ?? figItem.market_price_new,
+        market_price_used: data.market_price_used ?? figItem.market_price_used
+      };
+      const updatedFigs = minifigs.map(f => (f.id === figItem.id ? updatedItem : f));
+      setMinifigs(updatedFigs);
+      writeCache(CACHE_KEYS.minifigs, updatedFigs);
+      setLastCachedTime(localStorage.getItem(CACHE_KEYS.lastUpdated) || '');
+      setDetailItem({ type: 'MINIFIG', data: updatedItem });
+      setSyncStatus(
+        `✅ Updated ${figItem.fig_number}: New $${(updatedItem.market_price_new || 0).toFixed(2)} · Used $${(updatedItem.market_price_used || 0).toFixed(2)}`
+      );
+      fetchMinifigs();
+    } catch (err) {
+      console.error('Single minifig refresh error:', err);
+      setSyncStatus(`⚠️ Failed to refresh price for ${figItem.fig_number}.`);
+    } finally {
+      setIsRefreshingFigPrice(false);
     }
   };
 
@@ -3491,6 +3522,9 @@ function App() {
                 style={{
                   display: 'flex',
                   justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '8px',
                   padding: '8px 12px',
                   borderRadius: '8px',
                   backgroundColor: 'rgba(255,255,255,0.05)',
@@ -3501,6 +3535,17 @@ function App() {
               >
                 <span>BL 6-Mo Avg New: <strong style={{ color: '#fff' }}>${(item.market_price_new || 0).toFixed(2)}</strong></span>
                 <span>6-Mo Avg Used: <strong style={{ color: '#fff' }}>${(item.market_price_used || 0).toFixed(2)}</strong></span>
+                {!isSet && item.id > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={!isOnline || isRefreshingFigPrice}
+                    onClick={() => handleRefreshSingleFigPrice(item)}
+                    style={{ padding: '4px 10px', fontSize: '0.76rem', whiteSpace: 'nowrap' }}
+                  >
+                    {isRefreshingFigPrice ? '⏳ Refreshing...' : '🔄 Refresh Price'}
+                  </button>
+                )}
               </div>
 
               {/* --- RETAIL MSRP ROW FOR SETS --- */}
