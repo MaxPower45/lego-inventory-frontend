@@ -42,16 +42,19 @@ const writeQueue = (queue) => {
 };
 
 const formatImageUrl = (url, itemNumber, isMinifig = false) => {
+  if (url) {
+    if (url.startsWith('//')) return `https:${url}`;
+    if (url.startsWith('http://')) return url.replace('http://', 'https://');
+    return url;
+  }
   if (itemNumber && itemNumber !== 'N/A' && itemNumber !== 'Unknown') {
     if (isMinifig) {
-      return `https://images.brickset.com/minifigs/large/${itemNumber}.jpg`;
+      return `https://img.bricklink.com/ItemImage/MN/0/${itemNumber}.png`;
     }
     const cleanNum = itemNumber.split('-')[0].trim();
     return `https://images.brickset.com/sets/images/${cleanNum}-1.jpg`;
   }
-  if (url && url.startsWith('//')) return `https:${url}`;
-  if (url && url.startsWith('http://')) return url.replace('http://', 'https://');
-  return url;
+  return null;
 };
 
 const getBrickLinkCatalogUrl = (itemNumber, isMinifig = false) => {
