@@ -607,16 +607,23 @@ body {
     display: inline-block;
   }
 
-  .inventory-table td:nth-child(4)::before { content: "Qty: "; font-weight: 600; }
-  .inventory-table td:nth-child(6)::before { content: "Paid: "; font-weight: 600; }
-  .inventory-table td:nth-child(7)::before { content: "Val: "; font-weight: 600; color: var(--accent-success); }
-  .inventory-table td:nth-child(8)::before { content: "Part-Out: "; font-weight: 600; }
-  .inventory-table td:nth-child(9)::before { content: "Shelf: "; font-weight: 600; }
+  /* Sets cards (14 columns) */
+  .inventory-table tr:has(td:nth-child(14).actions-cell) td:nth-child(4)::before { content: "Qty: "; font-weight: 600; }
+  .inventory-table tr:has(td:nth-child(14).actions-cell) td:nth-child(6)::before { content: "Paid: "; font-weight: 600; }
+  .inventory-table tr:has(td:nth-child(14).actions-cell) td:nth-child(7)::before { content: "Val: "; font-weight: 600; color: var(--accent-success); }
+  .inventory-table tr:has(td:nth-child(14).actions-cell) td:nth-child(8)::before { content: "Part-Out: "; font-weight: 600; }
+  .inventory-table tr:has(td:nth-child(14).actions-cell) td:nth-child(9)::before { content: "Shelf: "; font-weight: 600; }
+
+  /* Minifig cards (12 columns) */
+  .inventory-table tr:has(td:nth-child(12).actions-cell) td:nth-child(5)::before { content: "Qty: "; font-weight: 600; }
+  .inventory-table tr:has(td:nth-child(12).actions-cell) td:nth-child(7)::before { content: "Paid: "; font-weight: 600; }
+  .inventory-table tr:has(td:nth-child(12).actions-cell) td:nth-child(8)::before { content: "Val: "; font-weight: 600; color: var(--accent-success); }
+  .inventory-table tr:has(td:nth-child(12).actions-cell) td:nth-child(9)::before { content: "Shelf: "; font-weight: 600; }
 
   /* Hide low-priority secondary columns on mobile card to keep it uncluttered */
   .inventory-table td:nth-child(10),
   .inventory-table td:nth-child(11),
-  .inventory-table td:nth-child(12),
+  .inventory-table td:nth-child(12):not(.actions-cell),
   .inventory-table td:nth-child(13) {
     display: none;
   }
